@@ -1,0 +1,27 @@
+{
+  "name": "signalcast-bullmq",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.81.1",
+    "axios": "^1.5.0",
+    "bullmq": "^5.0.0",
+    "dotenv": "^16.3.1",
+    "ioredis": "^5.3.2",
+    "pg": "^8.11.3",
+    "pino": "^9.0.0",
+    "ws": "^8.18.3",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^20.8.0",
+    "@types/pg": "^8.10.7",
+    "@types/ws": "^8.5.9",
+    "ts-node": "^10.9.1",
+    "typescript": "^5.3.3"
+  }
+}
