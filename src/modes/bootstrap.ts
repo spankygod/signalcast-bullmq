@@ -10,6 +10,8 @@ import { EventsQueue, createEventsQueue } from '../queues/events.queue';
 import { MarketsQueue, createMarketsQueue } from '../queues/markets.queue';
 import { Redis } from 'ioredis';
 import { getRedisConnection } from '../redis/connection';
+import { PooledRedisClient } from '../config/redis';
+import { createRedisHelper, RedisHelper } from '../utils/redis-helper';
 import { logger, createComponentLogger } from '../utils/logger';
 import { sleep } from '../utils/sleep';
 import { retry } from '../utils/retry';
@@ -46,6 +48,9 @@ export interface BootstrapConfig {
   maxConsecutiveEmptyBatches: number;
   memoryCheckInterval: number;
   maxMemoryUsageMB: number;
+  // Additional safety limits for rate-limited API
+  maxTotalBatches?: number;
+  maxItemsToFetched?: number;
 }
 
 export interface BootstrapProgress {
@@ -102,7 +107,8 @@ export class BootstrapMode extends EventEmitter {
   private apiClient: PolymarketApiClient;
   private eventsQueue: EventsQueue;
   private marketsQueue: MarketsQueue;
-  private redis: Redis;
+  private redis: PooledRedisClient;
+  private redisHelper: RedisHelper;
   private logger = createComponentLogger('bootstrap-mode');
   private atomicStateManager = getAtomicStateManager();
   private isRunning = false;
@@ -112,12 +118,12 @@ export class BootstrapMode extends EventEmitter {
   private memoryCheckTimer: NodeJS.Timeout | null = null;
   private progressKey = 'bootstrap:progress';
 
-  constructor(config?: Partial<BootstrapConfig>) {
+  constructor(config?: Partial<BootstrapConfig>, eventsQueue?: EventsQueue, marketsQueue?: MarketsQueue) {
     super();
 
     this.config = {
       batchSize: 100,
-      apiDelayMs: 100,
+      apiDelayMs: 1200, // 1.2 seconds for Polymarket rate limit
       maxRetries: 3,
       retryDelayMs: 5000,
       enableRateLimiting: true,
@@ -128,10 +134,13 @@ export class BootstrapMode extends EventEmitter {
       progressReportingInterval: 10,
       // Safety and resource management defaults
       maxExecutionTimeMs: 30 * 60 * 1000, // 30 minutes
-      maxIterations: 1000,
-      maxConsecutiveEmptyBatches: 3,
+      maxIterations: 100, // Reduced to prevent excessive fetching
+      maxConsecutiveEmptyBatches: 3, // Reduced for faster completion
       memoryCheckInterval: 30000, // 30 seconds
       maxMemoryUsageMB: 512, // 512MB
+      // Additional safety limits for rate-limited API
+      maxTotalBatches: 500, // Absolute maximum batches to fetch
+      maxItemsToFetched: 50000, // Absolute maximum items to fetch
       ...config,
     };
 
@@ -139,9 +148,11 @@ export class BootstrapMode extends EventEmitter {
       enableRateLimit: this.config.enableRateLimiting,
     });
 
-    this.eventsQueue = createEventsQueue();
-    this.marketsQueue = createMarketsQueue();
+    // Use injected queues from IngestionController instead of creating new ones
+    this.eventsQueue = eventsQueue || createEventsQueue();
+    this.marketsQueue = marketsQueue || createMarketsQueue();
     this.redis = getRedisConnection();
+    this.redisHelper = createRedisHelper(this.redis);
 
     this.logger.info('Bootstrap mode initialized', {
       context: {
@@ -258,7 +269,7 @@ export class BootstrapMode extends EventEmitter {
         const eventStats = await this.processEvents();
 
         // Phase 2: Fetch and process markets (if enabled)
-        const marketStats = this.config.fetchMarkets ? await this.processMarkets() : { fetched: 0, enqueued: 0 };
+        const marketStats = this.config.fetchMarkets ? await this.processMarkets() : { fetched: 0, enqueued: 0, errors: 0 };
 
         const endTime = Date.now();
         const duration = endTime - startTime;
@@ -395,6 +406,29 @@ export class BootstrapMode extends EventEmitter {
           break;
         }
 
+        // Additional safety checks for large datasets
+        if (this.config.maxTotalBatches && batchNumber >= this.config.maxTotalBatches) {
+          this.logger.warn('Stopping events processing due to maximum batch limit', {
+            context: {
+              currentBatches: batchNumber,
+              maxTotalBatches: this.config.maxTotalBatches,
+              totalFetched,
+            },
+          });
+          break;
+        }
+
+        if (this.config.maxItemsToFetched && totalFetched >= this.config.maxItemsToFetched) {
+          this.logger.warn('Stopping events processing due to maximum items limit', {
+            context: {
+              totalFetched,
+              maxItemsToFetched: this.config.maxItemsToFetched,
+              batchNumber,
+            },
+          });
+          break;
+        }
+
         // Memory usage check before fetching new batch
         if (this.checkMemoryUsage()) {
           this.logger.warn('Stopping events processing due to memory limit');
@@ -426,7 +460,7 @@ export class BootstrapMode extends EventEmitter {
           );
         }
 
-        const events = response.data;
+        const events = response.data as any;
 
         // Enhanced empty batch detection
         if (events.length === 0) {
@@ -441,7 +475,7 @@ export class BootstrapMode extends EventEmitter {
 
           // Safety break: stop after N consecutive empty batches
           if (consecutiveEmptyBatches >= this.config.maxConsecutiveEmptyBatches) {
-            this.logger.info('Stopping due to consecutive empty batches', {
+            this.logger.info('Stopping due to consecutive empty batches - likely reached end of data', {
               context: {
                 consecutiveEmptyBatches,
                 maxConsecutiveEmptyBatches: this.config.maxConsecutiveEmptyBatches,
@@ -464,20 +498,35 @@ export class BootstrapMode extends EventEmitter {
           // Reset counter when we get data
           consecutiveEmptyBatches = 0;
           lastSignificantBatchSize = events.length;
+
+          // Log batch size detection - if we get smaller batches, we might be near the end
+          if (events.length < this.config.batchSize) {
+            this.logger.info('Received partial batch - likely near end of data', {
+              context: {
+                batchSize: events.length,
+                expectedBatchSize: this.config.batchSize,
+                offset,
+                batchNumber,
+              },
+            });
+          }
         }
 
         totalFetched += events.length;
         batchNumber++;
 
-        this.logger.debug(`Fetched events batch ${batchNumber}`, {
-          context: {
-            batchNumber,
-            batchSize: events.length,
-            offset,
-            totalFetched,
-            executionTimeMinutes: Math.round((Date.now() - this.executionStartTime) / 60000),
-          },
-        });
+        // Only log debug for specific intervals to reduce log noise
+        if (batchNumber % 10 === 0 || events.length < this.config.batchSize) {
+          this.logger.debug(`Fetched events batch ${batchNumber}`, {
+            context: {
+              batchNumber,
+              batchSize: events.length,
+              offset,
+              totalFetched,
+              executionTimeMinutes: Math.round((Date.now() - this.executionStartTime) / 60000),
+            },
+          });
+        }
 
         // Process and enqueue events
         const batchResults = await this.processEventBatch(events);
@@ -515,8 +564,8 @@ export class BootstrapMode extends EventEmitter {
           await sleep(this.config.apiDelayMs);
         }
 
-        // Periodic progress log
-        if (batchNumber % 50 === 0) {
+        // Periodic progress log - reduced frequency
+        if (batchNumber % 100 === 0 || batchNumber <= 10) {
           this.logger.info('Events processing progress', {
             context: {
               batchNumber,
@@ -607,6 +656,29 @@ export class BootstrapMode extends EventEmitter {
           break;
         }
 
+        // Additional safety checks for large datasets
+        if (this.config.maxTotalBatches && batchNumber >= this.config.maxTotalBatches) {
+          this.logger.warn('Stopping markets processing due to maximum batch limit', {
+            context: {
+              currentBatches: batchNumber,
+              maxTotalBatches: this.config.maxTotalBatches,
+              totalFetched,
+            },
+          });
+          break;
+        }
+
+        if (this.config.maxItemsToFetched && totalFetched >= this.config.maxItemsToFetched) {
+          this.logger.warn('Stopping markets processing due to maximum items limit', {
+            context: {
+              totalFetched,
+              maxItemsToFetched: this.config.maxItemsToFetched,
+              batchNumber,
+            },
+          });
+          break;
+        }
+
         // Memory usage check before fetching new batch
         if (this.checkMemoryUsage()) {
           this.logger.warn('Stopping markets processing due to memory limit');
@@ -637,7 +709,7 @@ export class BootstrapMode extends EventEmitter {
           );
         }
 
-        const markets = response.data;
+        const markets = response.data as any;
 
         // Enhanced empty batch detection
         if (markets.length === 0) {
@@ -652,7 +724,7 @@ export class BootstrapMode extends EventEmitter {
 
           // Safety break: stop after N consecutive empty batches
           if (consecutiveEmptyBatches >= this.config.maxConsecutiveEmptyBatches) {
-            this.logger.info('Stopping markets processing due to consecutive empty batches', {
+            this.logger.info('Stopping markets processing due to consecutive empty batches - likely reached end of data', {
               context: {
                 consecutiveEmptyBatches,
                 maxConsecutiveEmptyBatches: this.config.maxConsecutiveEmptyBatches,
@@ -675,20 +747,35 @@ export class BootstrapMode extends EventEmitter {
           // Reset counter when we get data
           consecutiveEmptyBatches = 0;
           lastSignificantBatchSize = markets.length;
+
+          // Log batch size detection - if we get smaller batches, we might be near the end
+          if (markets.length < this.config.batchSize) {
+            this.logger.info('Received partial markets batch - likely near end of data', {
+              context: {
+                batchSize: markets.length,
+                expectedBatchSize: this.config.batchSize,
+                offset,
+                batchNumber,
+              },
+            });
+          }
         }
 
         totalFetched += markets.length;
         batchNumber++;
 
-        this.logger.debug(`Fetched markets batch ${batchNumber}`, {
-          context: {
-            batchNumber,
-            batchSize: markets.length,
-            offset,
-            totalFetched,
-            executionTimeMinutes: Math.round((Date.now() - this.executionStartTime) / 60000),
-          },
-        });
+        // Only log debug for specific intervals to reduce log noise
+        if (batchNumber % 10 === 0 || markets.length < this.config.batchSize) {
+          this.logger.debug(`Fetched markets batch ${batchNumber}`, {
+            context: {
+              batchNumber,
+              batchSize: markets.length,
+              offset,
+              totalFetched,
+              executionTimeMinutes: Math.round((Date.now() - this.executionStartTime) / 60000),
+            },
+          });
+        }
 
         // Process and enqueue markets
         const batchResults = await this.processMarketBatch(markets);
@@ -726,8 +813,8 @@ export class BootstrapMode extends EventEmitter {
           await sleep(this.config.apiDelayMs);
         }
 
-        // Periodic progress log
-        if (batchNumber % 50 === 0) {
+        // Periodic progress log - reduced frequency
+        if (batchNumber % 100 === 0 || batchNumber <= 10) {
           this.logger.info('Markets processing progress', {
             context: {
               batchNumber,
@@ -919,7 +1006,8 @@ export class BootstrapMode extends EventEmitter {
    */
   private async checkEventProcessed(eventId: string): Promise<boolean> {
     try {
-      const result = await this.redis.hexists(REDIS_KEYS.PROCESSED_EVENTS, eventId);
+      // Use RedisHelper for v5 compatibility
+      const result = await this.redisHelper.hexists(REDIS_KEYS.PROCESSED_EVENTS, eventId);
       return result === 1;
     } catch (error) {
       this.logger.error('Failed to check event processed status', error instanceof Error ? error : new Error(String(error)));
@@ -932,7 +1020,7 @@ export class BootstrapMode extends EventEmitter {
    */
   private async markEventProcessed(eventId: string): Promise<void> {
     try {
-      await this.redis.hset(REDIS_KEYS.PROCESSED_EVENTS, eventId, Date.now().toString());
+      await this.redisHelper.hset(REDIS_KEYS.PROCESSED_EVENTS, eventId, Date.now().toString());
     } catch (error) {
       this.logger.error('Failed to mark event as processed', error instanceof Error ? error : new Error(String(error)));
     }
@@ -943,7 +1031,8 @@ export class BootstrapMode extends EventEmitter {
    */
   private async checkMarketProcessed(marketId: string): Promise<boolean> {
     try {
-      const result = await this.redis.hexists(REDIS_KEYS.PROCESSED_MARKETS, marketId);
+      // Use RedisHelper for v5 compatibility
+      const result = await this.redisHelper.hexists(REDIS_KEYS.PROCESSED_MARKETS, marketId);
       return result === 1;
     } catch (error) {
       this.logger.error('Failed to check market processed status', error instanceof Error ? error : new Error(String(error)));
@@ -956,7 +1045,7 @@ export class BootstrapMode extends EventEmitter {
    */
   private async markMarketProcessed(marketId: string): Promise<void> {
     try {
-      await this.redis.hset(REDIS_KEYS.PROCESSED_MARKETS, marketId, Date.now().toString());
+      await this.redisHelper.hset(REDIS_KEYS.PROCESSED_MARKETS, marketId, Date.now().toString());
     } catch (error) {
       this.logger.error('Failed to mark market as processed', error instanceof Error ? error : new Error(String(error)));
     }
@@ -970,7 +1059,7 @@ export class BootstrapMode extends EventEmitter {
       const currentState = await this.getState();
       const newState = { ...currentState, ...state };
 
-      await this.redis.set(REDIS_KEYS.BOOTSTRAP_STATE, JSON.stringify(newState));
+      await this.redisHelper.set(REDIS_KEYS.BOOTSTRAP_STATE, JSON.stringify(newState));
     } catch (error) {
       this.logger.error('Failed to update bootstrap state', error instanceof Error ? error : new Error(String(error)));
     }
@@ -981,7 +1070,7 @@ export class BootstrapMode extends EventEmitter {
    */
   async getState(): Promise<BootstrapState> {
     try {
-      const stateData = await this.redis.get(REDIS_KEYS.BOOTSTRAP_STATE);
+      const stateData = await this.redisHelper.get(REDIS_KEYS.BOOTSTRAP_STATE);
 
       if (!stateData) {
         return {
@@ -1120,12 +1209,12 @@ export class BootstrapMode extends EventEmitter {
     }
 
     // Validate phase transitions
-    const validPhases = ['initializing', 'events', 'markets', 'completed', 'failed'];
+    const validPhases: string[] = ['initializing', 'events', 'markets', 'completed', 'failed'];
     if (mergedProgress.phase && !validPhases.includes(mergedProgress.phase)) {
       this.logger.warn('Invalid phase detected, resetting to initializing', {
         phase: mergedProgress.phase,
       });
-      mergedProgress.phase = 'initializing';
+      mergedProgress.phase = 'events';
     }
 
     // Validate batch number
@@ -1155,7 +1244,7 @@ export class BootstrapMode extends EventEmitter {
    */
   private async setLastRunTimestamp(): Promise<void> {
     try {
-      await this.redis.set(REDIS_KEYS.LAST_RUN_TIMESTAMP, new Date().toISOString());
+      await this.redisHelper.set(REDIS_KEYS.LAST_RUN_TIMESTAMP, new Date().toISOString());
     } catch (error) {
       this.logger.error('Failed to set last run timestamp', error instanceof Error ? error : new Error(String(error)));
     }
@@ -1166,7 +1255,7 @@ export class BootstrapMode extends EventEmitter {
    */
   async getLastRunTimestamp(): Promise<Date | null> {
     try {
-      const timestamp = await this.redis.get(REDIS_KEYS.LAST_RUN_TIMESTAMP);
+      const timestamp = await this.redisHelper.get(REDIS_KEYS.LAST_RUN_TIMESTAMP);
       return timestamp ? new Date(timestamp) : null;
     } catch (error) {
       this.logger.error('Failed to get last run timestamp', error instanceof Error ? error : new Error(String(error)));
@@ -1179,7 +1268,7 @@ export class BootstrapMode extends EventEmitter {
    */
   private async clearProgress(): Promise<void> {
     try {
-      await this.redis.del(REDIS_KEYS.BOOTSTRAP_PROGRESS);
+      await this.redisHelper.del(REDIS_KEYS.BOOTSTRAP_PROGRESS);
     } catch (error) {
       this.logger.error('Failed to clear progress', error instanceof Error ? error : new Error(String(error)));
     }
@@ -1190,7 +1279,8 @@ export class BootstrapMode extends EventEmitter {
    */
   async clearProcessedTracking(): Promise<void> {
     try {
-      await this.redis.del(REDIS_KEYS.PROCESSED_EVENTS, REDIS_KEYS.PROCESSED_MARKETS);
+      await this.redisHelper.del(REDIS_KEYS.PROCESSED_EVENTS);
+      await this.redisHelper.del(REDIS_KEYS.PROCESSED_MARKETS);
       this.logger.info('Cleared processed events and markets tracking');
     } catch (error) {
       this.logger.error('Failed to clear processed tracking', error instanceof Error ? error : new Error(String(error)));
@@ -1303,8 +1393,8 @@ export class BootstrapMode extends EventEmitter {
 /**
  * Creates a new bootstrap mode instance
  */
-export function createBootstrapMode(config?: Partial<BootstrapConfig>): BootstrapMode {
-  return new BootstrapMode(config);
+export function createBootstrapMode(config?: Partial<BootstrapConfig>, eventsQueue?: EventsQueue, marketsQueue?: MarketsQueue): BootstrapMode {
+  return new BootstrapMode(config, eventsQueue, marketsQueue);
 }
 
 // =============================================================================

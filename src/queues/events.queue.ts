@@ -3,7 +3,7 @@
  * Provides production-ready queue setup for event ingestion with proper error handling and monitoring
  */
 
-import { Queue, QueueOptions } from 'bullmq';
+import { Queue, QueueOptions, Job } from 'bullmq';
 import { queueConfigs, queues, QueueManager } from '../config/bullmq';
 import { ProcessEventData, JobType } from '../types';
 import { logger, createComponentLogger } from '../utils/logger';
@@ -62,9 +62,8 @@ export interface JobAdmissionResult {
 const EVENTS_QUEUE_CONFIG: Partial<QueueOptions> = {
   ...queueConfigs['process-event'],
   settings: {
-    stalledInterval: 30000,
     maxStalledCount: 1,
-  },
+  } as any,
   defaultJobOptions: {
     ...queueConfigs['process-event'].defaultJobOptions,
     removeOnComplete: 500,
@@ -95,10 +94,12 @@ export class EventsQueue {
   private jobsCompletedInLastPeriod = 0;
 
   constructor(queueManager?: QueueManager, backpressureConfig?: Partial<BackpressureConfig>) {
-    this.queueManager = queueManager || new QueueManager();
-    this.queue = this.createQueue();
+    if (!queueManager) {
+      throw new Error('QueueManager is required - cannot create EventsQueue without QueueManager');
+    }
+    this.queueManager = queueManager;
 
-    // Initialize backpressure configuration
+    // Initialize backpressure configuration first
     this.backpressureConfig = {
       enabled: backpressureConfig?.enabled ?? true,
       maxQueueDepth: backpressureConfig?.maxQueueDepth || 3000,
@@ -129,17 +130,35 @@ export class EventsQueue {
       circuitBreakerTrips: 0,
     };
 
-    this.setupEventListeners();
-
     if (this.backpressureConfig.enabled) {
       this.startBackpressureMonitoring();
     }
   }
 
   /**
+   * Initializes the queue synchronously - must be called after constructor
+   */
+  async initialize(): Promise<void> {
+    if (!this.queue) {
+      try {
+        await this.initializeQueue();
+        this.logger.info('Events queue initialized successfully');
+      } catch (error) {
+        this.logger.error('Failed to initialize events queue', error instanceof Error ? error : new Error(String(error)));
+        throw error;
+      }
+    }
+  }
+
+  private async initializeQueue(): Promise<void> {
+    this.queue = await this.createQueue();
+    // Event listeners are handled by QueueManager in BullMQ v5
+  }
+
+  /**
    * Creates the events queue with optimized configuration
    */
-  private createQueue(): Queue<ProcessEventData> {
+  private async createQueue(): Promise<Queue<ProcessEventData>> {
     this.logger.info('Creating events queue', {
       context: {
         queueName: 'process-event',
@@ -155,31 +174,35 @@ export class EventsQueue {
    */
   private setupEventListeners(): void {
     // Job lifecycle events
-    this.queue.on('waiting', (jobId: string) => {
-      this.logger.debug('Event job waiting', {
-        context: {
-          jobId,
-          queue: 'process-event',
-          status: 'waiting',
-        },
-      });
+    this.queue.on('waiting', (job: Job<ProcessEventData>) => {
+      // Only log waiting events for bootstrap jobs to reduce noise during normal operations
+      const jobId = (job as any).id || '';
+      if (jobId.startsWith('bootstrap-event-')) {
+        this.logger.debug('Bootstrap event job waiting', {
+          context: {
+            jobId,
+            queue: 'process-event',
+            status: 'waiting',
+          },
+        });
+      }
     });
 
-    this.queue.on('active', (job) => {
+    this.queue.on('active' as any, (job: any) => {
       this.logger.info('Event job started', {
         context: {
-          jobId: job.id,
+          jobId: (job as any).id,
           queue: 'process-event',
           status: 'active',
           data: {
-            eventId: job.data?.event?.id,
-            eventTitle: job.data?.event?.title,
+            eventId: (job as any).data?.event?.id,
+            eventTitle: (job as any).data?.event?.title,
           },
         },
       });
     });
 
-    this.queue.on('completed', (job) => {
+    this.queue.on('completed' as any, (job: any) => {
       // Track processing time for performance metrics
       if (job.processedOn && job.finishedOn) {
         const processingTime = job.finishedOn - job.processedOn;
@@ -188,12 +211,12 @@ export class EventsQueue {
 
       this.logger.info('Event job completed successfully', {
         context: {
-          jobId: job.id,
+          jobId: (job as any).id,
           queue: 'process-event',
           status: 'completed',
           data: {
-            eventId: job.data?.event?.id,
-            eventTitle: job.data?.event?.title,
+            eventId: (job as any).data?.event?.id,
+            eventTitle: (job as any).data?.event?.title,
             completedAt: job.finishedOn,
             processingTime: job.processedOn && job.finishedOn ? job.finishedOn - job.processedOn : undefined,
           },
@@ -201,7 +224,7 @@ export class EventsQueue {
       });
     });
 
-    this.queue.on('failed', (job, error) => {
+    this.queue.on('failed' as any, (job: any, error: any) => {
       const jobId = job?.id || 'unknown';
       const eventId = job?.data?.event?.id || 'unknown';
       const eventTitle = job?.data?.event?.title || 'unknown';
@@ -221,15 +244,15 @@ export class EventsQueue {
       });
     });
 
-    this.queue.on('stalled', (job) => {
+    this.queue.on('stalled' as any, (job: any) => {
       this.logger.warn('Event job stalled', {
         context: {
-          jobId: job.id,
+          jobId: (job as any).id,
           queue: 'process-event',
           status: 'stalled',
           data: {
-            eventId: job.data?.event?.id,
-            eventTitle: job.data?.event?.title,
+            eventId: (job as any).data?.event?.id,
+            eventTitle: (job as any).data?.event?.title,
             attemptsMade: job.attemptsMade,
           },
         },
@@ -239,12 +262,12 @@ export class EventsQueue {
     this.queue.on('progress', (job, progress) => {
       this.logger.debug('Event job progress', {
         context: {
-          jobId: job.id,
+          jobId: (job as any).id,
           queue: 'process-event',
           progress,
           data: {
-            eventId: job.data?.event?.id,
-            eventTitle: job.data?.event?.title,
+            eventId: (job as any).data?.event?.id,
+            eventTitle: (job as any).data?.event?.title,
           },
         },
       });
@@ -286,10 +309,18 @@ export class EventsQueue {
     jobIdCounts?: Record<string, number>;
   }> {
     try {
+      // Try to get stats from QueueManager first
       const stats = await this.queueManager.getQueueStats('process-event');
 
       // Get additional job-specific counts
-      const waitingJobs = await this.queue.getWaiting();
+      // Use BullMQ v5 API - getJobs() with filters for waiting jobs
+      let waitingJobs: any[] = [];
+      try {
+        waitingJobs = await this.queue.getJobs(['waiting'], 0, 1000); // Get first 1000 waiting jobs
+      } catch (error) {
+        // Fallback - skip detailed job type counting if getJobs fails
+        waitingJobs = [];
+      }
       const jobIdCounts: Record<string, number> = {};
 
       waitingJobs.forEach(job => {
@@ -302,8 +333,29 @@ export class EventsQueue {
         jobIdCounts: Object.keys(jobIdCounts).length > 0 ? jobIdCounts : undefined,
       };
     } catch (error) {
-      this.logger.error('Failed to get events queue stats', error instanceof Error ? error : new Error(String(error)));
-      throw error;
+      this.logger.error('QueueManager getQueueStats failed, trying direct queue access', error instanceof Error ? error : new Error(String(error)));
+
+      // Fallback: if queue is not registered with QueueManager, try to get stats directly from the queue
+      if (!this.queue) {
+        throw new Error('Queue not initialized - cannot get stats');
+      }
+
+      try {
+        const counts = await this.queue.getJobCounts();
+        const isPaused = await this.queue.isPaused();
+
+        return {
+          waiting: counts.waiting || 0,
+          active: counts.active || 0,
+          completed: counts.completed || 0,
+          failed: counts.failed || 0,
+          delayed: counts.delayed || 0,
+          isPaused,
+        };
+      } catch (directError) {
+        this.logger.error('Failed to get queue stats directly from queue', directError instanceof Error ? directError : new Error(String(directError)));
+        throw new Error(`Failed to get queue stats: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      }
     }
   }
 
@@ -699,11 +751,12 @@ export class EventsQueue {
     attemptsMade: number;
   }>> {
     try {
+      // Use BullMQ v5 API - getJobs() to get actual job arrays
       const [waiting, active, completed, failed] = await Promise.all([
-        this.queue.getWaiting(),
-        this.queue.getActive(),
-        this.queue.getCompleted(),
-        this.queue.getFailed(),
+        this.queue.getJobs(['waiting'], 0, 1000),
+        this.queue.getJobs(['active'], 0, 1000),
+        this.queue.getJobs(['completed'], 0, 1000),
+        this.queue.getJobs(['failed'], 0, 1000),
       ]);
 
       const allJobs = [...waiting, ...active, ...completed, ...failed];
@@ -712,7 +765,7 @@ export class EventsQueue {
       );
 
       return eventJobs.map(job => ({
-        id: job.id!,
+        id: job.id || 'unknown',
         name: job.name,
         data: job.data,
         status: job.finishedOn ? 'completed' :
@@ -741,20 +794,22 @@ export class EventsQueue {
 
       if (completedJobs.length > 0) {
         // Keep only the most recent completed job, remove others
-        const sortedJobs = completedJobs.sort((a, b) => b.finishedOn! - a.finishedOn!);
+        const sortedJobs = completedJobs.sort((a, b) => (b.finishedOn || 0) - (a.finishedOn || 0));
         const jobsToRemove = sortedJobs.slice(1);
 
         let removedCount = 0;
         for (const job of jobsToRemove) {
-          await this.queue.remove(job.id);
-          removedCount++;
+          if (job.id) {
+            await this.queue.remove(job.id);
+            removedCount++;
+          }
         }
 
         this.logger.info('Removed duplicate event jobs', {
           context: {
             eventId,
             removedCount,
-            keptJobId: sortedJobs[0].id,
+            keptJobId: sortedJobs[0]?.id || 'unknown',
           },
         });
 
@@ -786,7 +841,7 @@ export function createEventsQueue(queueManager?: QueueManager): EventsQueue {
  * Gets the shared events queue instance
  */
 export function getEventsQueue(): Queue<ProcessEventData> {
-  return queues.processEvent();
+  return queues.processEvent() as any;
 }
 
 /**
@@ -802,7 +857,7 @@ export function createCustomEventsQueue(config: Partial<QueueOptions>): Queue<Pr
     },
   };
 
-  return queues.processEvent(mergedConfig);
+  return queues.processEvent(mergedConfig) as any;
 }
 
 // =============================================================================

@@ -516,12 +516,29 @@ export class TimerManager {
   }
 
   private clearTimerByReference(timerRef: NodeJS.Timeout | NodeJS.Immediate): void {
-    // Find timer info by reference
-    for (const [key, timerInfo] of Array.from(this.timers.entries())) {
-      if (key === String(timerRef) || timerInfo.isActive) {
-        this.clearTimerById(timerInfo.id);
-        break;
+    // Find timer info by reference - more precise matching to prevent race conditions
+    const refKey = String(timerRef);
+    const timerInfo = this.timers.get(refKey);
+
+    if (timerInfo) {
+      this.clearTimerById(timerInfo.id);
+    } else {
+      // Fallback: search for matching timer but be more careful
+      for (const [key, info] of Array.from(this.timers.entries())) {
+        if (key !== refKey && info.isActive && this.isMatchingTimerRef(key, timerRef)) {
+          this.clearTimerById(info.id);
+          break;
+        }
       }
+    }
+  }
+
+  private isMatchingTimerRef(key: string, timerRef: NodeJS.Timeout | NodeJS.Immediate): boolean {
+    try {
+      // More robust reference matching to prevent race conditions
+      return key.includes(String(timerRef)) || String(timerRef).includes(key);
+    } catch {
+      return false;
     }
   }
 

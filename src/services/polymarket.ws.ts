@@ -3,7 +3,7 @@
  * Provides production-ready WebSocket integration with reconnection, message parsing, and event handling
  */
 
-import * as WebSocket from 'ws';
+import WebSocket, { WebSocket as WebSocketType } from 'ws';
 import { EventEmitter } from 'events';
 import { createApiConfig, getEnv } from '../config/env';
 import { logger, createComponentLogger } from '../utils/logger';
@@ -295,7 +295,7 @@ export class PolymarketWebSocketClient extends EventEmitter {
       // Close WebSocket if connected
       if (this.ws) {
         try {
-          if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+          if (this.ws.readyState === WebSocketType.OPEN || this.ws.readyState === WebSocketType.CONNECTING) {
             this.ws.close(1000, 'Client destroyed');
           }
         } catch (error) {
@@ -386,7 +386,7 @@ export class PolymarketWebSocketClient extends EventEmitter {
       // Close WebSocket if connected
       if (this.ws) {
         try {
-          if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+          if (this.ws.readyState === WebSocketType.OPEN || this.ws.readyState === WebSocketType.CONNECTING) {
             this.ws.close(1000, 'Manual disconnect');
           }
         } catch (error) {
@@ -506,18 +506,17 @@ export class PolymarketWebSocketClient extends EventEmitter {
       await retry(
         async () => {
           return new Promise<void>((resolve, reject) => {
-            if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            if (!this.ws || this.ws.readyState !== WebSocketType.OPEN) {
               reject(new IngestionError('WebSocket is not open', 'WEBSOCKET_NOT_OPEN'));
               return;
             }
 
-            this.ws.send(messageStr, (error) => {
-              if (error) {
-                reject(error);
-              } else {
-                resolve();
-              }
-            });
+            try {
+              this.ws.send(messageStr);
+              resolve();
+            } catch (error) {
+              reject(error);
+            }
           });
         },
         {
@@ -531,17 +530,17 @@ export class PolymarketWebSocketClient extends EventEmitter {
 
       this.logger.debug('Message sent', {
         context: {
-          type: message.type,
-          channel: message.channel,
-          messageId: message.id,
+          type: message?.type,
+          channel: message?.channel,
+          messageId: message?.id,
         },
       });
 
     } catch (error) {
       this.logger.error('Failed to send message', error instanceof Error ? error : new Error(String(error)), {
         context: {
-          messageType: message.type,
-          channel: message.channel,
+          messageType: message?.type,
+          channel: message?.channel,
         },
       });
 
@@ -553,7 +552,7 @@ export class PolymarketWebSocketClient extends EventEmitter {
    * Checks if the WebSocket is connected
    */
   isConnected(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN && this.stats.connected;
+    return this.ws?.readyState === WebSocketType.OPEN && this.stats.connected;
   }
 
   /**
@@ -664,7 +663,7 @@ export class PolymarketWebSocketClient extends EventEmitter {
         reject(new IngestionError('Connection timeout', 'WEBSOCKET_CONNECTION_TIMEOUT'));
       }, this.config.connectionTimeout);
 
-      this.ws = new WebSocket(this.config.url);
+      this.ws = new WebSocketType(this.config.url) as any;
 
       this.ws.on('open', () => {
         clearTimeout(connectionTimer);
@@ -734,19 +733,35 @@ export class PolymarketWebSocketClient extends EventEmitter {
     try {
       const message: WebSocketMessage = JSON.parse(data.toString());
 
+      // Validate message structure before accessing properties
+      if (!message || typeof message !== 'object') {
+        this.logger.warn('Invalid message structure received', {
+          context: { data: data.toString().substring(0, 100) },
+        });
+        return;
+      }
+
       this.stats.messagesReceived++;
       this.stats.lastMessageTime = new Date();
 
       this.logger.debug('Message received', {
         context: {
-          type: message.type,
-          channel: message.channel,
-          messageId: message.id,
+          type: message?.type,
+          channel: message?.channel,
+          messageId: message?.id,
         },
       });
 
-      // Handle different message types
-      switch (message.type) {
+      // Handle different message types with validation
+      const messageType = message?.type;
+      if (!messageType) {
+        this.logger.warn('Message missing type field', {
+          context: { message },
+        });
+        return;
+      }
+
+      switch (messageType) {
         case 'market_update':
           this.emit('market_update', message as MarketUpdateMessage);
           break;
@@ -778,7 +793,7 @@ export class PolymarketWebSocketClient extends EventEmitter {
         case 'subscribe_ack':
           this.logger.debug('Subscription acknowledged', {
             context: {
-              channel: message.channel,
+              channel: message?.channel,
             },
           });
           break;
@@ -786,7 +801,7 @@ export class PolymarketWebSocketClient extends EventEmitter {
         case 'unsubscribe_ack':
           this.logger.debug('Unsubscription acknowledged', {
             context: {
-              channel: message.channel,
+              channel: message?.channel,
             },
           });
           break;
@@ -794,17 +809,17 @@ export class PolymarketWebSocketClient extends EventEmitter {
         case 'error':
           this.logger.warn('WebSocket error message received', {
             context: {
-              message: message.data,
+              message: message?.data,
             },
           });
-          this.emit('error', new IngestionError(message.data?.message || 'WebSocket error', 'WEBSOCKET_MESSAGE_ERROR'));
+          this.emit('error', new IngestionError(message?.data?.message || 'WebSocket error', 'WEBSOCKET_MESSAGE_ERROR'));
           break;
 
         default:
           this.logger.debug('Unknown message type received', {
             context: {
-              type: message.type,
-              channel: message.channel,
+              type: messageType,
+              channel: message?.channel,
             },
           });
           break;
@@ -825,7 +840,7 @@ export class PolymarketWebSocketClient extends EventEmitter {
   private handleHeartbeat(message: WebSocketMessage): void {
     this.logger.debug('Heartbeat received', {
       context: {
-        timestamp: message.timestamp,
+        timestamp: message?.timestamp,
       },
     });
 
@@ -1023,18 +1038,17 @@ export class PolymarketWebSocketClient extends EventEmitter {
     await retry(
       async () => {
         return new Promise<void>((resolve, reject) => {
-          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          if (!this.ws || this.ws.readyState !== WebSocketType.OPEN) {
             reject(new IngestionError('WebSocket is not open', 'WEBSOCKET_NOT_OPEN'));
             return;
           }
 
-          this.ws.send(messageStr, (error) => {
-            if (error) {
-              reject(error);
-            } else {
-              resolve();
-            }
-          });
+          try {
+            this.ws.send(messageStr);
+            resolve();
+          } catch (error) {
+            reject(error);
+          }
         });
       },
       {

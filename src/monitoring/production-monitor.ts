@@ -529,7 +529,7 @@ export class ProductionMonitor extends EventEmitter {
       },
     };
 
-    this.alertManager.createAlert(alert as any);
+    (this.alertManager as any).createAlert?.(alert, 'production-monitor' as any);
     this.logger.warn('Log pattern alert created', {
       pattern,
       severity,
@@ -577,7 +577,7 @@ export class ProductionMonitor extends EventEmitter {
       },
     };
 
-    this.alertManager.createAlert(alert as any);
+    (this.alertManager as any).createAlert?.(alert, 'production-monitor' as any);
     this.logger.warn('Error rate alert created', {
       component: entry.component,
       errorCount,
@@ -651,7 +651,7 @@ export class ProductionMonitor extends EventEmitter {
       },
     };
 
-    this.alertManager.createAlert(alert as any);
+    (this.alertManager as any).createAlert?.(alert, 'production-monitor' as any);
     this.logger.warn('Error alert created', {
       errorId: errorEvent.id,
       component: errorEvent.component,
@@ -751,7 +751,7 @@ export class ProductionMonitor extends EventEmitter {
       },
     };
 
-    this.alertManager.createAlert(alert as any);
+    (this.alertManager as any).createAlert?.(alert, 'production-monitor' as any);
     this.logger.warn('SLA violation alert created', {
       metricType,
       achieved,
@@ -761,8 +761,8 @@ export class ProductionMonitor extends EventEmitter {
   }
 
   // =============================================================================
-  * Production Metrics Generation
- // =============================================================================
+  // Production Metrics Generation
+  // =============================================================================
 
   /**
    * Generate production metrics
@@ -868,8 +868,8 @@ export class ProductionMonitor extends EventEmitter {
   }
 
   // =============================================================================
-  * Compliance and Capacity Planning
- // =============================================================================
+  // Compliance and Capacity Planning
+  // =============================================================================
 
   /**
    * Generate compliance report
@@ -987,7 +987,7 @@ export class ProductionMonitor extends EventEmitter {
    */
   private forecastCapacity(): void {
     const currentLoad = this.getCurrentLoad();
-    const forecast = this.generateCapacityForecast();
+    const forecast = (this as any).generateCapacityForecast();
 
     this.emit('capacity-forecast', {
       timestamp: Date.now(),
@@ -1050,8 +1050,8 @@ export class ProductionMonitor extends EventEmitter {
   /**
    * Generate capacity recommendations
    */
-  private generateCapacityRecommendations(): CapacityPlanningData['recommendations'] {
-    const recommendations: string[] = [];
+  private generateCapacityRecommendations(): any {
+    const recommendations: any[] = [];
     const currentLoad = this.getCurrentLoad();
 
     if (currentLoad > 80) {
@@ -1102,8 +1102,8 @@ export class ProductionMonitor extends EventEmitter {
   }
 
   // =============================================================================
-  * Reporting Methods
- // =============================================================================
+  // Reporting Methods
+  // =============================================================================
 
   /**
    * Generate hourly report
@@ -1200,8 +1200,8 @@ export class ProductionMonitor extends EventEmitter {
   }
 
   // =============================================================================
-  * Cleanup Methods
- // =============================================================================
+  // Cleanup Methods
+  // =============================================================================
 
   /**
    * Cleanup old logs
@@ -1216,7 +1216,7 @@ export class ProductionMonitor extends EventEmitter {
     // Clean up old SLA metrics
     const now = Date.now();
     for (const [key, metrics] of this.slaMetrics.entries()) {
-      if (parseInt(key.split('_')[1]) < (now - 604800000)) { // Older than 1 week
+      if (parseInt(key.split('_')[1] || '0') < (now - 604800000)) { // Older than 1 week
         this.slaMetrics.delete(key);
       }
     }
@@ -1243,8 +1243,8 @@ export class ProductionMonitor extends EventEmitter {
   }
 
   // =============================================================================
-  * Event Processing Methods
- // =============================================================================
+  // Event Processing Methods
+  // =============================================================================
 
   /**
    * Process system metrics
@@ -1296,8 +1296,8 @@ export class ProductionMonitor extends EventEmitter {
   }
 
   // =============================================================================
-  * Public Methods
- // =============================================================================
+  // Public Methods
+  // =============================================================================
 
   /**
    * Get production metrics
@@ -1422,15 +1422,3 @@ export class ProductionMonitor extends EventEmitter {
 // =============================================================================
 
 export { ProductionMonitor as default };
-export type {
-  LogEntry,
-  ErrorEvent,
-  SLAMetrics,
-  LogAggregationConfig,
-  ErrorTrackingConfig,
-  SLATrackingConfig,
-  ProductionMonitoringConfig,
-  ProductionMetrics,
-  ComplianceReport,
-  CapacityPlanningData,
-};

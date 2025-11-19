@@ -8,7 +8,8 @@ import { getMarketsDatabaseService, getEventsDatabaseService, getAdvancedTransac
 import { createDefaultIdempotencyManager } from '../utils/idempotency';
 import { retry, defaultRetryCondition } from '../utils/retry';
 import { logger, createJobLogger } from '../utils/logger';
-import { ProcessMarketData, PolymarketMarket, JobResult, ValidationError, IngestionError, UUIDString } from '../types';
+import { getSafeId, getSafeMarketId, getSafeEventId, getSafeUpsertId, getSafePolymarketId, getSafeJobId, hasValidId } from '../utils/safe-id-access';
+import { ProcessMarketData, PolymarketMarket, GammaMarket, JobResult, ValidationError, IngestionError, UUIDString } from '../types';
 
 // =============================================================================
 // Job Configuration
@@ -56,19 +57,20 @@ export function validatePolymarketMarket(market: PolymarketMarket): {
   const warnings: string[] = [];
 
   // Required fields
-  if (!market.id) {
+  if (!hasValidId(market)) {
     errors.push('Market ID is required');
   }
   if (!market.question) {
     errors.push('Market question is required');
   }
-  if (!market.event_id) {
+  // Check for event_id only on PolymarketMarket
+  if ('event_id' in market && !market.event_id) {
     errors.push('Event ID is required');
   }
-  if (!market.condition_id) {
+  if (!market.conditionId) {
     errors.push('Condition ID is required');
   }
-  if (!market.slug) {
+  if ('slug' in market && !market.slug) {
     warnings.push('Market slug is missing');
   }
 
@@ -76,69 +78,90 @@ export function validatePolymarketMarket(market: PolymarketMarket): {
   if (!market.description) {
     warnings.push('Market description is missing');
   }
-  if (!market.market_type) {
+  if (!market.marketType) {
     warnings.push('Market type is missing');
   }
 
-  // Outcome validation
-  if (!market.outcome_titles || market.outcome_titles.length === 0) {
+  // Outcome validation - handle JSON string format from Polymarket API
+  let outcomeTitles: string[] = [];
+  let outcomePrices: number[] = [];
+
+  if (market.outcomes) {
+    try {
+      outcomeTitles = JSON.parse(market.outcomes);
+    } catch {
+      errors.push('Invalid outcomes format - must be valid JSON array');
+    }
+  }
+
+  if (market.outcomePrices) {
+    try {
+      const prices = JSON.parse(market.outcomePrices);
+      outcomePrices = prices.map((p: any) => Number(p));
+    } catch {
+      errors.push('Invalid outcome prices format - must be valid JSON array');
+    }
+  }
+
+  if (outcomeTitles.length === 0) {
     errors.push('Outcome titles are required');
   }
 
-  if (!market.outcome_prices || market.outcome_prices.length === 0) {
+  if (outcomePrices.length === 0) {
     errors.push('Outcome prices are required');
   }
 
-  if (market.outcome_titles && market.outcome_prices &&
-      market.outcome_titles.length !== market.outcome_prices.length) {
+  if (outcomeTitles.length !== outcomePrices.length) {
     errors.push('Outcome titles and prices count mismatch');
   }
 
   // Price validation
-  if (market.outcome_prices) {
-    for (let i = 0; i < market.outcome_prices.length; i++) {
-      const price = market.outcome_prices[i];
-      if (typeof price !== 'number' || price < 0 || price > 1) {
-        errors.push(`Invalid outcome price at index ${i}: ${price}. Should be between 0 and 1`);
-      }
+  for (let i = 0; i < outcomePrices.length; i++) {
+    const price = outcomePrices[i];
+    if (typeof price !== 'number' || price < 0 || price > 1) {
+      errors.push(`Invalid outcome price at index ${i}: ${price}. Should be between 0 and 1`);
     }
   }
 
   // Date validation
   const now = new Date();
-  if (market.start_date) {
-    const startDate = new Date(market.start_date);
+  if (market.startDate) {
+    const startDate = new Date(market.startDate);
     if (isNaN(startDate.getTime())) {
-      errors.push('Invalid start_date format');
+      errors.push('Invalid startDate format');
     }
   }
 
-  if (market.end_date) {
-    const endDate = new Date(market.end_date);
+  if (market.endDate) {
+    const endDate = new Date(market.endDate);
     if (isNaN(endDate.getTime())) {
-      errors.push('Invalid end_date format');
+      errors.push('Invalid endDate format');
     } else if (endDate < now) {
       warnings.push('Market has already ended');
     }
   }
 
-  // Volume and liquidity validation
-  if (market.volume_total !== undefined && market.volume_total < 0) {
-    errors.push('Volume total cannot be negative');
+  // Volume and liquidity validation (convert strings to numbers)
+  const volume = market.volume !== undefined ? parseFloat(market.volume) : undefined;
+  const liquidity = market.liquidity !== undefined ? parseFloat(market.liquidity) : undefined;
+  const fee = market.fee !== undefined ? parseFloat(market.fee) : undefined;
+
+  if (volume !== undefined && !isNaN(volume) && volume < 0) {
+    errors.push('Volume cannot be negative');
   }
-  if (market.liquidity !== undefined && market.liquidity < 0) {
+  if (liquidity !== undefined && !isNaN(liquidity) && liquidity < 0) {
     errors.push('Liquidity cannot be negative');
   }
 
   // Fee validation
-  if (market.fee !== undefined && (market.fee < 0 || market.fee > 1)) {
+  if (fee !== undefined && !isNaN(fee) && (fee < 0 || fee > 1)) {
     errors.push('Fee must be between 0 and 1');
   }
 
   // Price change validation
   const priceChangeFields = [
-    'one_day_price_change', 'one_hour_price_change', 'one_week_price_change',
-    'one_month_price_change', 'one_year_price_change'
+    'oneDayPriceChange', 'oneHourPriceChange', 'oneWeekPriceChange',
+    'oneMonthPriceChange', 'oneYearPriceChange'
   ];
 
   for (const field of priceChangeFields) {
@@ -330,7 +353,7 @@ export async function processMarket(
         return { success: true, marketId: market.id, eventId: databaseEventId, dryRun: true };
       }
 
-      return await marketsService.upsertMarket(market, databaseEventId);
+      return await marketsService.upsertMarket(market as any, databaseEventId);
     };
 
     const result = config.enableRetry !== false
@@ -639,22 +662,29 @@ export function extractMarketMetrics(market: PolymarketMarket): {
   resolved: boolean;
   priceChange24h?: number;
 } {
-  const outcomes = market.outcome_prices?.length || 0;
-  const bestBid = market.best_bid;
-  const bestAsk = market.best_ask;
+  // Parse outcomes from JSON string format
+  let outcomes = 0;
+  try {
+    const parsed = market.outcomePrices ? JSON.parse(market.outcomePrices) : [];
+    outcomes = parsed.length;
+  } catch {
+    outcomes = 0;
+  }
+  const bestBid = market.bestBid;
+  const bestAsk = market.bestAsk;
   const spread = bestBid && bestAsk ? bestAsk - bestBid : undefined;
 
   return {
-    volume24h: market.volume_24h || 0,
-    liquidity: market.liquidity || 0,
-    lastTradePrice: market.last_trade_price,
+    volume24h: market.volume24hr || 0,
+    liquidity: market.liquidityNum || parseFloat(market.liquidity) || 0,
+    lastTradePrice: market.lastTradePrice,
     bestBid,
     bestAsk,
     spread,
     outcomes,
     active: market.active || false,
     resolved: market.closed || false,
-    priceChange24h: market.one_day_price_change,
+    priceChange24h: market.oneDayPriceChange,
   };
 }
 
@@ -668,16 +698,26 @@ export function validateMarketPricing(market: PolymarketMarket): {
   const issues: string[] = [];
 
   // Check if outcome prices sum to approximately 1 (for binary markets)
-  if (market.outcome_prices && market.outcome_prices.length === 2) {
-    const sum = market.outcome_prices.reduce((acc, price) => acc + price, 0);
+  let outcomePrices: number[] = [];
+  if (market.outcomePrices) {
+    try {
+      outcomePrices = JSON.parse(market.outcomePrices).map((p: any) => Number(p));
+    } catch {
+      issues.push('Invalid outcome prices format');
+      return { isValid: false, issues };
+    }
+  }
+
+  if (outcomePrices.length === 2) {
+    const sum = outcomePrices.reduce((acc, price) => acc + price, 0);
     if (Math.abs(sum - 1) > 0.01) { // Allow 1% tolerance
       issues.push(`Binary market outcome prices sum to ${sum}, expected ~1.0`);
     }
   }
 
   // Check bid-ask spread
-  if (market.best_bid && market.best_ask) {
-    const spread = market.best_ask - market.best_bid;
+  if (market.bestBid && market.bestAsk) {
+    const spread = market.bestAsk - market.bestBid;
     if (spread < 0) {
       issues.push('Best ask is lower than best bid');
     }
@@ -687,16 +727,15 @@ export function validateMarketPricing(market: PolymarketMarket): {
   }
 
   // Check for negative prices
-  if (market.outcome_prices) {
-    market.outcome_prices.forEach((price, index) => {
-      if (price < 0) {
-        issues.push(`Negative outcome price at index ${index}: ${price}`);
-      }
-      if (price > 1) {
-        issues.push(`Outcome price > 1 at index ${index}: ${price}`);
-      }
-    });
-  }
+  // Validate individual outcome prices
+  outcomePrices.forEach((price, index) => {
+    if (price < 0) {
+      issues.push(`Negative outcome price at index ${index}: ${price}`);
+    }
+    if (price > 1) {
+      issues.push(`Outcome price > 1 at index ${index}: ${price}`);
+    }
+  });
 
   return {
     isValid: issues.length === 0,

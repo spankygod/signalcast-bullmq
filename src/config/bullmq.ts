@@ -6,7 +6,7 @@
 
 import { Queue, Worker, Job, QueueOptions, WorkerOptions } from 'bullmq';
 import { createBullMQRedisClient, redisManager, PooledRedisClient } from './redis';
-import { BullMQConfig, JobType, JobResult, FetchEventsJobData, ProcessEventData, ProcessMarketData, SemanticAnalysisData } from '../types';
+import { BullMQConfig, JobType, JobResult, FetchEventsJobData, ProcessEventData, ProcessMarketData } from '../types';
 import { createBullMQConfig } from './env';
 import { backpressureManager, BackpressureLevel } from '../utils/backpressure-manager';
 import { logger, createComponentLogger } from '../utils/logger';
@@ -70,12 +70,12 @@ export class WorkerPoolManager {
     this.scalingConfig = {
       enabled: true,
       minWorkers: 1,
-      maxWorkers: 10,
+      maxWorkers: 1, // Only 1 worker needed for rate-limited API fetching
       scaleUpThreshold: 0.7,
       scaleDownThreshold: 0.3,
       checkInterval: 30000, // 30 seconds
       cooldownPeriod: 120000, // 2 minutes
-      scalingFactor: 1.5,
+      scalingFactor: 1.0, // No scaling since we only have 1 worker
       backpressureIntegration: true,
       ...scalingConfig,
     };
@@ -502,7 +502,15 @@ class WorkerPool<T = any> {
     try {
       // Get queue stats
       const queue = createQueue(this.queueName);
-      const queueStats = await queue.getStats();
+      const queueCounts = await queue.getJobCounts();
+      const queueStats = {
+        waiting: queueCounts.waiting || 0,
+        active: queueCounts.active || 0,
+        completed: queueCounts.completed || 0,
+        failed: queueCounts.failed || 0,
+        delayed: queueCounts.delayed || 0,
+        paused: queueCounts.paused || 0
+      };
       await queue.close();
 
       this.metrics.queueDepth = queueStats.waiting + queueStats.active;
@@ -632,17 +640,6 @@ export const queueConfigs = {
       },
     },
   },
-  'semantic-analysis': {
-    defaultJobOptions: {
-      removeOnComplete: 50,
-      removeOnFail: 25,
-      attempts: 3,
-      backoff: {
-        type: 'exponential',
-        delay: 5000,
-      },
-    },
-  },
 } as const;
 
 /**
@@ -660,6 +657,9 @@ export function createQueue<T = any>(
     defaultJobOptions: {
       ...defaultConfig.defaultJobOptions,
       ...(config?.defaultJobOptions || {}),
+    },
+    settings: {
+      ...config?.settings,
     },
     ...config,
   });
@@ -714,8 +714,6 @@ function getConcurrencyKey(queueName: JobType): keyof BullMQConfig['concurrency'
       return 'eventProcessor';
     case 'process-market':
       return 'marketProcessor';
-    case 'semantic-analysis':
-      return 'semanticAnalysis';
     default:
       return 'eventProcessor';
   }
@@ -725,46 +723,68 @@ function getConcurrencyKey(queueName: JobType): keyof BullMQConfig['concurrency'
  * Enhanced Queue management class with backpressure integration and dynamic scaling
  */
 export class QueueManager {
-  private queues: Map<string, Queue> = new Map();
-  private workers: Map<string, Worker> = new Map();
+  private queues: Map<string, Queue<any, any, string, any, any, string>> = new Map();
+  private workers: Map<string, Worker<any, any, string>> = new Map();
+  private queueEvents: Map<string, import('bullmq').QueueEvents> = new Map();
+  private redisConnection?: import('ioredis').Redis;
   private isShuttingDown = false;
   private logger = createComponentLogger('queue-manager');
   private backpressureIntegrationEnabled = true;
 
+  constructor(redisConnection?: import('ioredis').Redis) {
+    this.redisConnection = redisConnection;
+  }
+
   /**
    * Creates and registers a queue
    */
-  createQueue<T = any>(name: string, config?: Partial<QueueOptions>): Queue {
+  async createQueue<T = any>(name: string, config?: Partial<QueueOptions>): Promise<Queue<T, any, string, T, any, string>> {
     if (this.queues.has(name)) {
-      return this.queues.get(name)!;
+      this.logger.debug(`Queue '${name}' already registered, returning existing instance`);
+      return this.queues.get(name)! as any;
     }
 
-    const queue = createQueue<T>(name, config);
-
-    // Set up queue event listeners
-    queue.on('error', (error: Error) => {
-      console.error(`Queue '${name}' error:`, error);
+    this.logger.info(`Creating and registering queue: ${name}`, {
+      context: {
+        queueName: name,
+        configKeys: config ? Object.keys(config) : [],
+        existingQueues: Array.from(this.queues.keys())
+      }
     });
 
-    queue.on('waiting', (job: any) => {
-      console.debug(`Job ${job?.id} in queue '${name}' is waiting`);
+    const queue = createQueue<T>(name as JobType, config);
+
+    // Set up queue event listeners using the new event system
+    const { QueueEvents } = await import('bullmq');
+    const queueEvents = new QueueEvents(name, {
+      connection: config?.connection || this.redisConnection!
     });
 
-    queue.on('active', (job: any) => {
-      console.debug(`Job ${job?.id} in queue '${name}' is now active`);
+    queueEvents.on('error', (error: Error) => {
+      console.error(`Queue '${name}' events error:`, error);
     });
 
-    queue.on('completed', (job: any) => {
-      console.debug(`Job ${job?.id} in queue '${name}' completed`);
+    // Removed console.debug logs to prevent duplicate logging with queue-specific event listeners
+    // Individual queues handle their own event logging in their respective files
+
+    queueEvents.on('failed', ({ jobId, failedReason }) => {
+      console.error(`Job ${jobId} in queue '${name}' failed:`, failedReason);
     });
 
-    queue.on('failed', (job: any, error: Error) => {
-      const jobId = job?.id || 'unknown';
-      console.error(`Job ${jobId} in queue '${name}' failed:`, error);
-    });
+    // Store queue events for cleanup
+    this.queueEvents.set(name, queueEvents);
 
     this.queues.set(name, queue);
-    return queue;
+
+    this.logger.info(`Queue '${name}' successfully registered`, {
+      context: {
+        queueName: name,
+        totalQueues: this.queues.size,
+        allQueues: Array.from(this.queues.keys())
+      }
+    });
+
+    return queue as any;
   }
 
   /**
@@ -779,7 +799,7 @@ export class QueueManager {
       return this.workers.get(queueName)!;
     }
 
-    const worker = createWorker(queueName, processor, config);
+    const worker = createWorker(queueName as JobType, processor, config);
 
     // Set up worker event listeners
     worker.on('error', (error: Error) => {
@@ -850,19 +870,19 @@ export class QueueManager {
           pause: async () => await queue.pause(),
           resume: async () => await queue.resume(),
           getQueueStats: async () => {
-            const [waiting, active, completed, failed, delayed] = await Promise.all([
-              queue.getWaiting(),
-              queue.getActive(),
-              queue.getCompleted(),
-              queue.getFailed(),
-              queue.getDelayed(),
-            ]);
+            // Use BullMQ v5 API - getJobCounts() returns counts directly
+            const counts = await queue.getJobCounts();
+            const waiting = counts.waiting || 0;
+            const active = counts.active || 0;
+            const completed = counts.completed || 0;
+            const failed = counts.failed || 0;
+            const delayed = counts.delayed || 0;
             return {
-              waiting: waiting.length,
-              active: active.length,
-              completed: completed.length,
-              failed: failed.length,
-              delayed: delayed.length,
+              waiting,
+              active,
+              completed,
+              failed,
+              delayed,
               isPaused: await queue.isPaused(),
             };
           },
@@ -1074,21 +1094,16 @@ export class QueueManager {
       throw new Error(`Queue '${name}' not found`);
     }
 
-    const [waiting, active, completed, failed, delayed, isPaused] = await Promise.all([
-      queue.getWaiting(),
-      queue.getActive(),
-      queue.getCompleted(),
-      queue.getFailed(),
-      queue.getDelayed(),
-      queue.isPaused(),
-    ]);
+    // Use BullMQ v5 API - getJobCounts() returns all counts in one call
+    const counts = await queue.getJobCounts();
+    const isPaused = await queue.isPaused();
 
     return {
-      waiting: waiting.length,
-      active: active.length,
-      completed: completed.length,
-      failed: failed.length,
-      delayed: delayed.length,
+      waiting: counts.waiting || 0,
+      active: counts.active || 0,
+      completed: counts.completed || 0,
+      failed: counts.failed || 0,
+      delayed: counts.delayed || 0,
       isPaused,
     };
   }
@@ -1099,13 +1114,38 @@ export class QueueManager {
   async getAllQueueStats(): Promise<Record<string, any>> {
     const stats: Record<string, any> = {};
 
+    this.logger.debug(`Getting stats for ${this.queues.size} registered queues`, {
+      context: {
+        registeredQueues: Array.from(this.queues.keys())
+      }
+    });
+
     for (const [name] of this.queues) {
       try {
         stats[name] = await this.getQueueStats(name);
+        this.logger.debug(`Successfully retrieved stats for queue '${name}'`, {
+          context: {
+            queueName: name,
+            stats: stats[name]
+          }
+        });
       } catch (error) {
-        stats[name] = { error: error instanceof Error ? error.message : 'Unknown error' };
+        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        stats[name] = { error: errorMessage };
+        this.logger.error(`Failed to get stats for queue '${name}'`, error instanceof Error ? error : new Error(String(error)));
       }
     }
+
+    this.logger.debug(`Queue stats summary: ${Object.keys(stats).length} queues processed`, {
+      context: {
+        successfulQueues: Object.keys(stats).filter(name => !stats[name].error),
+        failedQueues: Object.keys(stats).filter(name => stats[name].error),
+        statsSummary: Object.keys(stats).reduce((acc, name) => {
+          acc[name] = stats[name].error ? 'error' : 'success';
+          return acc;
+        }, {} as Record<string, string>)
+      }
+    });
 
     return stats;
   }
@@ -1186,7 +1226,15 @@ export class QueueManager {
     // Check queue health
     for (const [name, queue] of this.queues) {
       try {
-        const stats = await queue.getStats();
+        const counts = await queue.getJobCounts();
+        const stats = {
+          waiting: counts.waiting || 0,
+          active: counts.active || 0,
+          completed: counts.completed || 0,
+          failed: counts.failed || 0,
+          delayed: counts.delayed || 0,
+          paused: counts.paused || 0
+        };
         const isPaused = await queue.isPaused();
 
         queueStatus[name] = {
@@ -1309,27 +1357,22 @@ export class QueueManager {
     // Collect detailed queue metrics
     for (const [name, queue] of this.queues) {
       try {
-        const [waiting, active, completed, failed, delayed, isPaused] = await Promise.all([
-          queue.getWaiting(),
-          queue.getActive(),
-          queue.getCompleted(),
-          queue.getFailed(),
-          queue.getDelayed(),
-          queue.isPaused(),
-        ]);
+        // Use BullMQ v5 API - getJobCounts() returns all counts in one call
+        const counts = await queue.getJobCounts();
+        const isPaused = await queue.isPaused();
 
         queueMetrics[name] = {
-          waiting: waiting.length,
-          active: active.length,
-          completed: completed.length,
-          failed: failed.length,
-          delayed: delayed.length,
+          waiting: counts.waiting || 0,
+          active: counts.active || 0,
+          completed: counts.completed || 0,
+          failed: counts.failed || 0,
+          delayed: counts.delayed || 0,
           paused: isPaused,
         };
 
         // Calculate processing rate (simplified - would need historical data for accuracy)
-        if (completed.length > 0 && failed.length > 0) {
-          queueMetrics[name].processingRate = completed.length / (completed.length + failed.length);
+        if (counts.completed > 0 || counts.failed > 0) {
+          queueMetrics[name].processingRate = counts.completed / (counts.completed + counts.failed);
         }
 
       } catch (error) {
@@ -1391,12 +1434,7 @@ export const queues = {
   processMarket: (config?: Partial<QueueOptions>) =>
     queueManager.createQueue<ProcessMarketData>('process-market', config),
 
-  /**
-   * Creates the semantic-analysis queue
-   */
-  semanticAnalysis: (config?: Partial<QueueOptions>) =>
-    queueManager.createQueue<SemanticAnalysisData>('semantic-analysis', config),
-};
+  };
 
 /**
  * Expose redisManager.getBullMQConnection for compatibility
@@ -1438,10 +1476,10 @@ export const jobUtils = {
     delayMs: number,
     options?: any
   ): Promise<Job<T>> {
-    return await queue.add(name, data, {
+    return await queue.add(name as any, data as any, {
       delay: delayMs,
       ...options,
-    });
+    }) as Job<T>;
   },
 
   /**
@@ -1454,7 +1492,7 @@ export const jobUtils = {
     cronExpression: string,
     options?: any
   ): Promise<void> {
-    await queue.add(name, data, {
+    await queue.add(name as any, data as any, {
       repeat: { pattern: cronExpression },
       ...options,
     });

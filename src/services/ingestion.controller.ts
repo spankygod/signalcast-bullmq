@@ -9,8 +9,12 @@ import { BootstrapMode, createBootstrapMode, BootstrapConfig, BootstrapStats } f
 import { LiveMode, createLiveMode, LiveConfig, LiveStats } from '../modes/live';
 import { EventsQueue, createEventsQueue } from '../queues/events.queue';
 import { MarketsQueue, createMarketsQueue } from '../queues/markets.queue';
+import { EventsWorker, createEventsWorker } from '../workers/events.worker';
+import { MarketsWorker, createMarketsWorker } from '../workers/markets.worker';
+import { queueManager } from '../config/bullmq';
 import { Redis } from 'ioredis';
 import { getRedisConnection } from '../redis/connection';
+import { createRedisHelper, RedisHelper } from '../utils/redis-helper';
 import { logger, createComponentLogger } from '../utils/logger';
 import { sleep } from '../utils/sleep';
 import { retry } from '../utils/retry';
@@ -128,7 +132,10 @@ export class IngestionController extends EventEmitter {
   private liveMode: LiveMode | null = null;
   private eventsQueue: EventsQueue;
   private marketsQueue: MarketsQueue;
+  private eventsWorker: EventsWorker | null = null;
+  private marketsWorker: MarketsWorker | null = null;
   private redis: Redis;
+  private redisHelper: RedisHelper;
   private logger = createComponentLogger('ingestion-controller');
   private atomicStateManager = getAtomicStateManager();
   private errorBoundary = getErrorBoundary();
@@ -180,9 +187,10 @@ export class IngestionController extends EventEmitter {
       ...config,
     };
 
-    this.eventsQueue = createEventsQueue();
-    this.marketsQueue = createMarketsQueue();
-    this.redis = getRedisConnection();
+    this.eventsQueue = createEventsQueue(queueManager);
+    this.marketsQueue = createMarketsQueue(queueManager);
+    this.redis = getRedisConnection() as any;
+    this.redisHelper = createRedisHelper(this.redis);
 
     this.state = {
       mode: this.config.mode,
@@ -218,6 +226,29 @@ export class IngestionController extends EventEmitter {
     this.emit('starting', { mode: this.config.mode });
 
     try {
+      // Initialize queues first to ensure they're registered before any operations
+      this.logger.info('Initializing queues');
+      try {
+        await Promise.all([
+          this.eventsQueue.initialize(),
+          this.marketsQueue.initialize(),
+        ]);
+        this.logger.info('Queue initialization completed successfully');
+      } catch (queueError) {
+        this.logger.error('Queue initialization failed - Redis connection issue?', queueError instanceof Error ? queueError : new Error(String(queueError)));
+        throw new IngestionError('Failed to initialize queues - check Redis connection', 'QUEUE_INITIALIZATION_FAILED');
+      }
+
+      // Initialize workers
+      this.logger.info('Initializing workers');
+      try {
+        await this.startWorkers();
+        this.logger.info('Worker initialization completed successfully');
+      } catch (workerError) {
+        this.logger.error('Worker initialization failed', workerError instanceof Error ? workerError : new Error(String(workerError)));
+        throw new IngestionError('Failed to initialize workers', 'WORKER_INITIALIZATION_FAILED');
+      }
+
       // Initialize state
       await this.updateState({
         isRunning: true,
@@ -266,6 +297,9 @@ export class IngestionController extends EventEmitter {
 
     // Clear timers
     this.clearTimers();
+
+    // Stop workers
+    await this.stopWorkers();
 
     // Stop active modes
     await this.stopActiveModes();
@@ -339,7 +373,11 @@ export class IngestionController extends EventEmitter {
    */
   private async startBootstrapMode(): Promise<void> {
     if (!this.bootstrapMode) {
-      this.bootstrapMode = createBootstrapMode(this.config.bootstrap);
+      this.bootstrapMode = createBootstrapMode(
+        this.config.bootstrap,
+        this.eventsQueue,
+        this.marketsQueue
+      );
       this.setupBootstrapEventHandlers();
     }
 
@@ -365,7 +403,11 @@ export class IngestionController extends EventEmitter {
    */
   private async startLiveMode(): Promise<void> {
     if (!this.liveMode) {
-      this.liveMode = createLiveMode(this.config.live);
+      this.liveMode = createLiveMode(
+        this.config.live,
+        this.eventsQueue,
+        this.marketsQueue
+      );
       this.setupLiveEventHandlers();
     }
 
@@ -523,6 +565,7 @@ export class IngestionController extends EventEmitter {
     this.liveMode.on('websocket-disconnected', (data) => {
       this.updateState({
         live: {
+          isRunning: false,
           isConnected: false,
         },
       });
@@ -569,10 +612,10 @@ export class IngestionController extends EventEmitter {
           component: 'ingestion-controller',
           category: ErrorCategory.SYSTEM,
           severity: ErrorSeverity.LOW,
-          retryable: true,
+          retryable: true as any,
           maxRetries: 1,
           context: { interval: this.config.schedule.healthCheckInterval },
-        }
+        } as any
       );
     }
 
@@ -587,10 +630,10 @@ export class IngestionController extends EventEmitter {
         component: 'ingestion-controller',
         category: ErrorCategory.SYSTEM,
         severity: ErrorSeverity.MEDIUM,
-        retryable: true,
+        retryable: true as any,
         maxRetries: 2,
         context: { interval: 60000 },
-      }
+      } as any
     );
   }
 
@@ -630,7 +673,7 @@ export class IngestionController extends EventEmitter {
         redis: true,
       },
       metrics: {
-        uptime: this.state.startedAt ? Date.now() - this.state.startedAt.getTime() : 0,
+        uptime: this.state.startedAt ? Date.now() - (this.state.startedAt instanceof Date ? this.state.startedAt.getTime() : new Date(this.state.startedAt).getTime()) : 0,
         errorRate: this.calculateErrorRate(),
         queueDepths: {
           events: 0,
@@ -654,7 +697,7 @@ export class IngestionController extends EventEmitter {
       health.metrics.queueDepths.markets = marketsStats.waiting + marketsStats.active;
 
       // Check Redis connectivity
-      await this.redis.ping();
+      await this.redisHelper.ping();
 
       // Check mode-specific health
       if (this.bootstrapMode && this.bootstrapMode.isCurrentlyRunning()) {
@@ -687,7 +730,7 @@ export class IngestionController extends EventEmitter {
       await this.updateState({ lastHealthCheck: new Date() });
 
       // Store health check results
-      await this.redis.set(REDIS_KEYS.CONTROLLER_HEALTH, JSON.stringify(health));
+      await this.redisHelper.set(REDIS_KEYS.CONTROLLER_HEALTH, JSON.stringify(health));
 
       this.emit('health-checked', health);
 
@@ -736,7 +779,7 @@ export class IngestionController extends EventEmitter {
                 component: 'ingestion-controller',
                 category: ErrorCategory.SYSTEM,
                 severity: ErrorSeverity.HIGH,
-                retryable: true,
+                retryable: true as any,
                 maxRetries: 2,
                 context: { originalMode: this.config.mode },
               }
@@ -748,9 +791,9 @@ export class IngestionController extends EventEmitter {
             component: 'ingestion-controller',
             category: ErrorCategory.SYSTEM,
             severity: ErrorSeverity.HIGH,
-            retryable: false,
+            retryable: false as any,
             context: { delay: 60000 },
-          }
+          } as any
         );
       }
     }
@@ -825,9 +868,9 @@ export class IngestionController extends EventEmitter {
         component: 'ingestion-controller',
         category: ErrorCategory.SYSTEM,
         severity: ErrorSeverity.MEDIUM,
-        retryable: false,
+        retryable: false as any,
         context: { timeout: this.config.recovery?.circuitBreakerTimeoutMs },
-      }
+      } as any
     );
   }
 
@@ -915,7 +958,7 @@ export class IngestionController extends EventEmitter {
    */
   private async recordModeSwitch(mode: IngestionMode): Promise<void> {
     try {
-      await this.redis.set(REDIS_KEYS.LAST_MODE_SWITCH, JSON.stringify({
+      await this.redisHelper.set(REDIS_KEYS.LAST_MODE_SWITCH, JSON.stringify({
         mode,
         timestamp: new Date().toISOString(),
       }));
@@ -929,7 +972,7 @@ export class IngestionController extends EventEmitter {
    */
   private async getSchedule(): Promise<IngestionSchedule> {
     try {
-      const scheduleData = await this.redis.get(REDIS_KEYS.CONTROLLER_SCHEDULE);
+      const scheduleData = await this.redisHelper.get(REDIS_KEYS.CONTROLLER_SCHEDULE);
       return scheduleData ? JSON.parse(scheduleData) : {};
     } catch (error) {
       this.logger.error('Failed to get schedule', error instanceof Error ? error : new Error(String(error)));
@@ -945,13 +988,28 @@ export class IngestionController extends EventEmitter {
       const versionedState = await this.atomicStateManager.getState<IngestionState>(this.stateKey);
 
       if (versionedState) {
-        // Convert date strings back to Date objects
+        // Convert date strings back to Date objects with validation
         const state = { ...versionedState.data };
-        if (state.startedAt) state.startedAt = new Date(state.startedAt);
-        if (state.bootstrap?.lastRunAt) state.bootstrap.lastRunAt = new Date(state.bootstrap.lastRunAt);
-        if (state.bootstrap?.lastSuccessfulRunAt) state.bootstrap.lastSuccessfulRunAt = new Date(state.bootstrap.lastSuccessfulRunAt);
-        if (state.live?.connectedAt) state.live.connectedAt = new Date(state.live.connectedAt);
-        if (state.lastHealthCheck) state.lastHealthCheck = new Date(state.lastHealthCheck);
+        if (state.startedAt) {
+          const date = new Date(state.startedAt);
+          state.startedAt = isNaN(date.getTime()) ? new Date() : date;
+        }
+        if (state.bootstrap?.lastRunAt) {
+          const date = new Date(state.bootstrap.lastRunAt);
+          state.bootstrap.lastRunAt = isNaN(date.getTime()) ? new Date() : date;
+        }
+        if (state.bootstrap?.lastSuccessfulRunAt) {
+          const date = new Date(state.bootstrap.lastSuccessfulRunAt);
+          state.bootstrap.lastSuccessfulRunAt = isNaN(date.getTime()) ? new Date() : date;
+        }
+        if (state.live?.connectedAt) {
+          const date = new Date(state.live.connectedAt);
+          state.live.connectedAt = isNaN(date.getTime()) ? new Date() : date;
+        }
+        if (state.lastHealthCheck) {
+          const date = new Date(state.lastHealthCheck);
+          state.lastHealthCheck = isNaN(date.getTime()) ? new Date() : date;
+        }
 
         // Update local cache
         this.state = state;
@@ -1202,6 +1260,138 @@ export class IngestionController extends EventEmitter {
     });
 
     this.emit('closed');
+  }
+
+  // =============================================================================
+  // Worker Management Methods
+  // =============================================================================
+
+  /**
+   * Starts all workers
+   */
+  private async startWorkers(): Promise<void> {
+    this.logger.info('Starting workers...');
+
+    // Start events worker
+    this.eventsWorker = createEventsWorker();
+    await this.eventsWorker.start();
+    this.logger.info('Events worker started');
+
+    // Start markets worker
+    this.marketsWorker = createMarketsWorker();
+    await this.marketsWorker.start();
+    this.logger.info('Markets worker started');
+
+    this.emit('workers-started', {
+      eventsWorker: !!this.eventsWorker,
+      marketsWorker: !!this.marketsWorker
+    });
+  }
+
+  /**
+   * Stops all workers
+   */
+  private async stopWorkers(): Promise<void> {
+    this.logger.info('Stopping workers...');
+
+    const stopPromises: Promise<void>[] = [];
+
+    if (this.eventsWorker) {
+      stopPromises.push(this.eventsWorker.stop().finally(() => {
+        this.eventsWorker = null;
+        this.logger.info('Events worker stopped');
+      }));
+    }
+
+    if (this.marketsWorker) {
+      stopPromises.push(this.marketsWorker.stop().finally(() => {
+        this.marketsWorker = null;
+        this.logger.info('Markets worker stopped');
+      }));
+    }
+
+    await Promise.allSettled(stopPromises);
+
+    this.emit('workers-stopped');
+  }
+
+  /**
+   * Get worker status
+   */
+  public getWorkerStatus(): {
+    eventsWorker: boolean;
+    marketsWorker: boolean;
+    totalWorkers: number;
+  } {
+    return {
+      eventsWorker: !!this.eventsWorker,
+      marketsWorker: !!this.marketsWorker,
+      totalWorkers: (this.eventsWorker ? 1 : 0) + (this.marketsWorker ? 1 : 0)
+    };
+  }
+
+  /**
+   * Manually start events worker
+   */
+  public async startEventsWorker(): Promise<void> {
+    if (this.eventsWorker) {
+      this.logger.warn('Events worker is already running');
+      return;
+    }
+
+    this.eventsWorker = createEventsWorker();
+    await this.eventsWorker.start();
+    this.logger.info('Events worker started manually');
+
+    this.emit('worker-started', { type: 'events' });
+  }
+
+  /**
+   * Manually stop events worker
+   */
+  public async stopEventsWorker(): Promise<void> {
+    if (!this.eventsWorker) {
+      this.logger.warn('Events worker is not running');
+      return;
+    }
+
+    await this.eventsWorker.stop();
+    this.eventsWorker = null;
+    this.logger.info('Events worker stopped manually');
+
+    this.emit('worker-stopped', { type: 'events' });
+  }
+
+  /**
+   * Manually start markets worker
+   */
+  public async startMarketsWorker(): Promise<void> {
+    if (this.marketsWorker) {
+      this.logger.warn('Markets worker is already running');
+      return;
+    }
+
+    this.marketsWorker = createMarketsWorker();
+    await this.marketsWorker.start();
+    this.logger.info('Markets worker started manually');
+
+    this.emit('worker-started', { type: 'markets' });
+  }
+
+  /**
+   * Manually stop markets worker
+   */
+  public async stopMarketsWorker(): Promise<void> {
+    if (!this.marketsWorker) {
+      this.logger.warn('Markets worker is not running');
+      return;
+    }
+
+    await this.marketsWorker.stop();
+    this.marketsWorker = null;
+    this.logger.info('Markets worker stopped manually');
+
+    this.emit('worker-stopped', { type: 'markets' });
   }
 }
 

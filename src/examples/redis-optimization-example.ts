@@ -197,8 +197,8 @@ async function demonstrateRedisOptimizations(): Promise<void> {
     // Create some test keys for comparison
     const scanTestKeys = Array.from({ length: 200 }, (_, i) => `scan:test:${i}`);
     const scanPipeline = redis.pipeline();
-    scanTestKeys.forEach(key => {
-      scanPipeline.set(key, `scan_value_${i}`);
+    scanTestKeys.forEach((key, index) => {
+      scanPipeline.set(key, `scan_value_${index}`);
     });
     await scanPipeline.exec();
 

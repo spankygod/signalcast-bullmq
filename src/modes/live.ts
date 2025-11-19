@@ -10,6 +10,8 @@ import { EventsQueue, createEventsQueue } from '../queues/events.queue';
 import { MarketsQueue, createMarketsQueue } from '../queues/markets.queue';
 import { Redis } from 'ioredis';
 import { getRedisConnection } from '../redis/connection';
+import { PooledRedisClient } from '../config/redis';
+import { createRedisHelper, RedisHelper } from '../utils/redis-helper';
 import { logger, createComponentLogger } from '../utils/logger';
 import { sleep } from '../utils/sleep';
 import { retry } from '../utils/retry';
@@ -123,7 +125,8 @@ export class LiveMode extends EventEmitter {
   private wsClient: PolymarketWebSocketClient;
   private eventsQueue: EventsQueue;
   private marketsQueue: MarketsQueue;
-  private redis: Redis;
+  private redis: PooledRedisClient;
+  private redisHelper: RedisHelper;
   private logger = createComponentLogger('live-mode');
   private atomicStateManager = getAtomicStateManager();
   private timerManager = getTimerManager();
@@ -151,7 +154,7 @@ export class LiveMode extends EventEmitter {
   private countersKey = 'live:counters';
   private componentId = 'live-mode';
 
-  constructor(config?: Partial<LiveConfig>) {
+  constructor(config?: Partial<LiveConfig>, eventsQueue?: EventsQueue, marketsQueue?: MarketsQueue) {
     super();
 
     this.config = {
@@ -184,9 +187,11 @@ export class LiveMode extends EventEmitter {
       heartbeatInterval: this.config.heartbeatIntervalMs,
     });
 
-    this.eventsQueue = createEventsQueue();
-    this.marketsQueue = createMarketsQueue();
+    // Use injected queues from IngestionController instead of creating new ones
+    this.eventsQueue = eventsQueue || createEventsQueue();
+    this.marketsQueue = marketsQueue || createMarketsQueue();
     this.redis = getRedisConnection();
+    this.redisHelper = createRedisHelper(this.redis);
 
     this.setupWebSocketHandlers();
 
@@ -557,7 +562,7 @@ export class LiveMode extends EventEmitter {
           severity: ErrorSeverity.MEDIUM,
           retryable: true,
           maxRetries: 2,
-          context: { messageId: message.id, marketId: message.data.marketId },
+          context: { messageId: message?.id, marketId: message?.data?.marketId },
         }
       );
     }, {
@@ -577,7 +582,7 @@ export class LiveMode extends EventEmitter {
           severity: ErrorSeverity.MEDIUM,
           retryable: true,
           maxRetries: 2,
-          context: { messageId: message.id },
+          context: { messageId: message?.id },
         }
       );
     }, {
@@ -616,7 +621,7 @@ export class LiveMode extends EventEmitter {
           severity: ErrorSeverity.HIGH,
           retryable: true,
           maxRetries: 3,
-          context: { messageId: message.id, marketId: message.data.marketId },
+          context: { messageId: message?.id, marketId: message?.data?.marketId },
         }
       );
     }, {
@@ -635,7 +640,7 @@ export class LiveMode extends EventEmitter {
           category: ErrorCategory.BUSINESS,
           severity: ErrorSeverity.LOW,
           retryable: false,
-          context: { marketId: message.data.marketId },
+          context: { marketId: message?.data?.marketId },
         }
       );
     }, {
@@ -654,7 +659,7 @@ export class LiveMode extends EventEmitter {
           category: ErrorCategory.BUSINESS,
           severity: ErrorSeverity.LOW,
           retryable: false,
-          context: { marketId: message.data.marketId },
+          context: { marketId: message?.data?.marketId },
         }
       );
     }, {
@@ -669,6 +674,14 @@ export class LiveMode extends EventEmitter {
    * Handles market update messages
    */
   private async handleMarketUpdate(message: MarketUpdateMessage): Promise<void> {
+    // Validate message structure before accessing properties
+    if (!message || !message.data) {
+      this.logger.warn('Invalid market update message received', {
+        context: { message },
+      });
+      return;
+    }
+
     await this.incrementAtomicCounter('messagesReceived');
 
     try {
@@ -693,8 +706,8 @@ export class LiveMode extends EventEmitter {
       await this.incrementAtomicCounter('errors');
       this.logger.error('Failed to handle market update', error instanceof Error ? error : new Error(String(error)), {
         context: {
-          messageId: message.id,
-          marketId: message.data.marketId,
+          messageId: message?.id,
+          marketId: message.data?.marketId,
         },
       });
     }
@@ -706,6 +719,14 @@ export class LiveMode extends EventEmitter {
    * Handles event update messages
    */
   private async handleEventUpdate(message: EventUpdateMessage): Promise<void> {
+    // Validate message structure before accessing properties
+    if (!message || !message.data) {
+      this.logger.warn('Invalid event update message received', {
+        context: { message },
+      });
+      return;
+    }
+
     await this.incrementAtomicCounter('messagesReceived');
 
     try {
@@ -730,7 +751,7 @@ export class LiveMode extends EventEmitter {
       await this.incrementAtomicCounter('errors');
       this.logger.error('Failed to handle event update', error instanceof Error ? error : new Error(String(error)), {
         context: {
-          messageId: message.id,
+          messageId: message?.id,
         },
       });
     }
@@ -742,6 +763,14 @@ export class LiveMode extends EventEmitter {
    * Handles price update messages
    */
   private async handlePriceUpdate(message: PriceUpdateMessage): Promise<void> {
+    // Validate message structure before accessing properties
+    if (!message || !message.data) {
+      this.logger.warn('Invalid price update message received', {
+        context: { message },
+      });
+      return;
+    }
+
     await this.incrementAtomicCounter('messagesReceived');
     await this.incrementAtomicCounter('priceUpdates');
 
@@ -750,9 +779,9 @@ export class LiveMode extends EventEmitter {
       // In a production system, you might want to store these in a time-series database
       this.logger.debug('Price update received', {
         context: {
-          tokenId: message.data.tokenId,
-          price: message.data.price,
-          change24h: message.data.change24h,
+          tokenId: message.data?.tokenId,
+          price: message.data?.price,
+          change24h: message.data?.change24h,
         },
       });
 
@@ -773,16 +802,24 @@ export class LiveMode extends EventEmitter {
    * Handles resolution update messages
    */
   private async handleResolutionUpdate(message: ResolutionUpdateMessage): Promise<void> {
+    // Validate message structure before accessing properties
+    if (!message || !message.data) {
+      this.logger.warn('Invalid resolution update message received', {
+        context: { message },
+      });
+      return;
+    }
+
     await this.incrementAtomicCounter('messagesReceived');
     await this.incrementAtomicCounter('resolutionUpdates');
 
     try {
       this.logger.info('Resolution update received', {
         context: {
-          marketId: message.data.marketId,
-          eventId: message.data.eventId,
-          outcome: message.data.outcome,
-          resolvedAt: new Date(message.data.resolvedAt),
+          marketId: message.data?.marketId,
+          eventId: message.data?.eventId,
+          outcome: message.data?.outcome,
+          resolvedAt: message.data?.resolvedAt ? new Date(message.data.resolvedAt) : undefined,
         },
       });
 
@@ -807,7 +844,7 @@ export class LiveMode extends EventEmitter {
       await this.incrementAtomicCounter('errors');
       this.logger.error('Failed to handle resolution update', error instanceof Error ? error : new Error(String(error)), {
         context: {
-          marketId: message.data.marketId,
+          marketId: message.data?.marketId,
         },
       });
     }
@@ -819,6 +856,14 @@ export class LiveMode extends EventEmitter {
    * Handles trade update messages
    */
   private async handleTradeUpdate(message: TradeUpdateMessage): Promise<void> {
+    // Validate message structure before accessing properties
+    if (!message || !message.data) {
+      this.logger.warn('Invalid trade update message received', {
+        context: { message },
+      });
+      return;
+    }
+
     await this.incrementAtomicCounter('messagesReceived');
     await this.incrementAtomicCounter('tradeUpdates');
 
@@ -827,10 +872,10 @@ export class LiveMode extends EventEmitter {
       // In a production system, you might want to store these for analytics
       this.logger.debug('Trade update received', {
         context: {
-          marketId: message.data.marketId,
-          price: message.data.price,
-          size: message.data.size,
-          side: message.data.side,
+          marketId: message.data?.marketId,
+          price: message.data?.price,
+          size: message.data?.size,
+          side: message.data?.side,
         },
       });
 
@@ -851,6 +896,14 @@ export class LiveMode extends EventEmitter {
    * Handles order book update messages
    */
   private async handleOrderBookUpdate(message: OrderBookUpdateMessage): Promise<void> {
+    // Validate message structure before accessing properties
+    if (!message || !message.data) {
+      this.logger.warn('Invalid order book update message received', {
+        context: { message },
+      });
+      return;
+    }
+
     this.messagesReceived++;
 
     try {
@@ -858,9 +911,9 @@ export class LiveMode extends EventEmitter {
       // In a production system, you might want to maintain real-time order book state
       this.logger.debug('Order book update received', {
         context: {
-          marketId: message.data.marketId,
-          bidCount: message.data.bids.length,
-          askCount: message.data.asks.length,
+          marketId: message.data?.marketId,
+          bidCount: message.data?.bids?.length || 0,
+          askCount: message.data?.asks?.length || 0,
         },
       });
 
@@ -1052,11 +1105,8 @@ export class LiveMode extends EventEmitter {
       await this.marketsQueue.getQueue().add(
         'process-resolution',
         {
-          marketId: resolutionData.marketId,
-          eventId: resolutionData.eventId,
-          outcome: resolutionData.outcome,
-          resolvedAt: new Date(resolutionData.resolvedAt),
-          resolvedBy: resolutionData.resolvedBy,
+          market: { id: resolutionData.marketId } as PolymarketMarket,
+          eventId: `event-${resolutionData.eventId}` as UUIDString,
         },
         {
           priority: 1, // Highest priority
@@ -1083,7 +1133,7 @@ export class LiveMode extends EventEmitter {
     try {
       const now = new Date();
       await this.updateState({ lastMessageAt: now });
-      await this.redis.hset(REDIS_KEYS.LIVE_PROGRESS, 'lastMessageAt', now.toISOString());
+      await this.redisHelper.hset(REDIS_KEYS.LIVE_PROGRESS, 'lastMessageAt', now.toISOString());
     } catch (error) {
       this.logger.error('Failed to update last message time', error instanceof Error ? error : new Error(String(error)));
     }
@@ -1204,9 +1254,10 @@ export class LiveMode extends EventEmitter {
 
       // Update each counter atomically
       for (const [counter, value] of updates) {
+        const counterName = String(counter);
         await this.atomicStateManager.incrementCounter(
-          `${this.countersKey}:${counter}`,
-          value - await this.getAtomicCounter(counter), // Set to exact value
+          `${this.countersKey}:${counterName}`,
+          Number(value) - await this.getAtomicCounter(counterName), // Set to exact value
           Number.MAX_SAFE_INTEGER
         );
       }
@@ -1221,10 +1272,10 @@ export class LiveMode extends EventEmitter {
   private async getAtomicCounter(counterName: string): Promise<number> {
     try {
       const result = await this.atomicStateManager.incrementCounter(
-        `${this.countersKey}:${counterName}`,
+        `${this.countersKey}:${String(counterName)}`,
         0 // No increment, just get current value
       );
-      return result.newValue || 0;
+      return Number(result.newValue || 0);
     } catch (error) {
       this.logger.error(`Failed to get atomic counter ${counterName}`, error instanceof Error ? error : new Error(String(error)));
       return 0;
@@ -1241,11 +1292,11 @@ export class LiveMode extends EventEmitter {
 
       // This is a simplified calculation - in production you'd track processing times per message
       const totalTime = await this.atomicStateManager.incrementCounter(
-        `${this.countersKey}:totalProcessingTime`,
+        `${this.countersKey}:totalProcessingTime` as string,
         0
       );
 
-      return (totalTime || 0) / totalProcessed;
+      return Number(totalTime || 0) / totalProcessed;
     } catch (error) {
       this.logger.error('Failed to calculate average processing time', error instanceof Error ? error : new Error(String(error)));
       return 0;
@@ -1293,7 +1344,7 @@ export class LiveMode extends EventEmitter {
   private async incrementAtomicCounter(counterName: string, increment: number = 1): Promise<void> {
     try {
       await this.atomicStateManager.incrementCounter(
-        `${this.countersKey}:${counterName}`,
+        `${this.countersKey}:${String(counterName)}`,
         increment
       );
 
@@ -1359,7 +1410,7 @@ export class LiveMode extends EventEmitter {
       const currentState = await this.getState();
       const newState = { ...currentState, ...state };
 
-      await this.redis.set(REDIS_KEYS.LIVE_STATE, JSON.stringify({
+      await this.redisHelper.set(REDIS_KEYS.LIVE_STATE, JSON.stringify({
         ...newState,
         subscriptions: Array.from(newState.subscriptions),
       }));
@@ -1373,7 +1424,7 @@ export class LiveMode extends EventEmitter {
    */
   async getState(): Promise<LiveState> {
     try {
-      const stateData = await this.redis.get(REDIS_KEYS.LIVE_STATE);
+      const stateData = await this.redisHelper.get(REDIS_KEYS.LIVE_STATE);
 
       if (!stateData) {
         return {
@@ -1412,7 +1463,7 @@ export class LiveMode extends EventEmitter {
       const currentProgress = await this.getProgress();
       const newProgress = { ...currentProgress, ...progress };
 
-      await this.redis.set(REDIS_KEYS.LIVE_PROGRESS, JSON.stringify(newProgress));
+      await this.redisHelper.set(REDIS_KEYS.LIVE_PROGRESS, JSON.stringify(newProgress));
       this.emit('progress-updated', newProgress);
     } catch (error) {
       this.logger.error('Failed to update progress', error instanceof Error ? error : new Error(String(error)));
@@ -1424,7 +1475,7 @@ export class LiveMode extends EventEmitter {
    */
   async getProgress(): Promise<LiveProgress> {
     try {
-      const progressData = await this.redis.get(REDIS_KEYS.LIVE_PROGRESS);
+      const progressData = await this.redisHelper.get(REDIS_KEYS.LIVE_PROGRESS);
 
       if (!progressData) {
         return {
@@ -1461,7 +1512,7 @@ export class LiveMode extends EventEmitter {
    */
   private async setSessionId(sessionId: string): Promise<void> {
     try {
-      await this.redis.set(REDIS_KEYS.SESSION_ID, sessionId);
+      await this.redisHelper.set(REDIS_KEYS.SESSION_ID, sessionId);
     } catch (error) {
       this.logger.error('Failed to set session ID', error instanceof Error ? error : new Error(String(error)));
     }
@@ -1472,7 +1523,7 @@ export class LiveMode extends EventEmitter {
    */
   async getSessionId(): Promise<string | null> {
     try {
-      return await this.redis.get(REDIS_KEYS.SESSION_ID);
+      return await this.redisHelper.get(REDIS_KEYS.SESSION_ID);
     } catch (error) {
       this.logger.error('Failed to get session ID', error instanceof Error ? error : new Error(String(error)));
       return null;
@@ -1484,7 +1535,7 @@ export class LiveMode extends EventEmitter {
    */
   private async getPersistedSubscriptions(): Promise<string[]> {
     try {
-      const subscriptionsData = await this.redis.get(REDIS_KEYS.SUBSCRIPTIONS);
+      const subscriptionsData = await this.redisHelper.get(REDIS_KEYS.SUBSCRIPTIONS);
       return subscriptionsData ? JSON.parse(subscriptionsData) : [];
     } catch (error) {
       this.logger.error('Failed to get persisted subscriptions', error instanceof Error ? error : new Error(String(error)));
@@ -1618,8 +1669,8 @@ export class LiveMode extends EventEmitter {
 /**
  * Creates a new live mode instance
  */
-export function createLiveMode(config?: Partial<LiveConfig>): LiveMode {
-  return new LiveMode(config);
+export function createLiveMode(config?: Partial<LiveConfig>, eventsQueue?: EventsQueue, marketsQueue?: MarketsQueue): LiveMode {
+  return new LiveMode(config, eventsQueue, marketsQueue);
 }
 
 // =============================================================================

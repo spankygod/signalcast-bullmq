@@ -12,7 +12,7 @@ export {
   createApiConfig,
   createDatabaseConfig,
   createLoggingConfig,
-  createOpenAIConfig,
+  // createOpenAIConfig, // REMOVED - tables don't exist
   featureFlags,
   ingestionSettings,
   healthCheckConfig,
@@ -21,7 +21,7 @@ export {
 } from './env';
 
 // Import the types locally to avoid circular dependencies
-import { getEnv, createRedisConfig, createBullMQConfig, createApiConfig, createDatabaseConfig, createLoggingConfig, createOpenAIConfig, featureFlags, ingestionSettings, healthCheckConfig, metricsConfig, validateRequiredEnv } from './env';
+import { getEnv, createRedisConfig, createBullMQConfig, createApiConfig, createDatabaseConfig, createLoggingConfig, /* createOpenAIConfig, */ featureFlags, ingestionSettings, healthCheckConfig, metricsConfig, validateRequiredEnv } from './env';
 import { redisManager } from './redis';
 import { queueManager, setupBullMQGracefulShutdown } from './bullmq';
 import { setupRedisGracefulShutdown } from './redis';
@@ -87,7 +87,7 @@ export interface AppConfig {
   api: ReturnType<typeof createApiConfig>;
   database: ReturnType<typeof createDatabaseConfig>;
   logging: ReturnType<typeof createLoggingConfig>;
-  openai?: ReturnType<typeof createOpenAIConfig>;
+  // openai?: ReturnType<typeof createOpenAIConfig>; // REMOVED - tables don't exist
   features: typeof featureFlags;
   ingestion: typeof ingestionSettings;
   health: typeof healthCheckConfig;
@@ -108,7 +108,7 @@ export function getAppConfig(): AppConfig {
     api: createApiConfig(),
     database: createDatabaseConfig(),
     logging: createLoggingConfig(),
-    ...(env.OPENAI_API_KEY && { openai: createOpenAIConfig() }),
+    // ...(env.OPENAI_API_KEY && { openai: createOpenAIConfig() }), // REMOVED - tables don't exist
     features: featureFlags,
     ingestion: ingestionSettings,
     health: healthCheckConfig,
@@ -157,16 +157,16 @@ export const configValidation = {
       errors.push(`Database config validation failed: ${error}`);
     }
 
-    // Validate OpenAI config if semantic analysis is enabled
-    if (featureFlags.semanticAnalysis()) {
-      try {
-        if (!getEnv().OPENAI_API_KEY) {
-          errors.push('OpenAI API key is required when semantic analysis is enabled');
-        }
-      } catch (error) {
-        errors.push(`OpenAI config validation failed: ${error}`);
-      }
-    }
+    // Semantic analysis validation removed - feature disabled as tables don't exist
+    // if (featureFlags.semanticAnalysis()) {
+    //   try {
+    //     if (!getEnv().OPENAI_API_KEY) {
+    //       errors.push('OpenAI API key is required when semantic analysis is enabled');
+    //     }
+    //   } catch (error) {
+    //     errors.push(`OpenAI config validation failed: ${error}`);
+    //   }
+    // }
 
     return {
       isValid: errors.length === 0,
@@ -198,13 +198,14 @@ export const configValidation = {
         case 'logging':
           createLoggingConfig();
           break;
-        case 'openai':
-          if (getEnv().OPENAI_API_KEY) {
-            createOpenAIConfig();
-          }
-          break;
+        // case 'openai': // REMOVED - semantic analysis tables don't exist
+        //   // OpenAI config removed - semantic analysis tables don't exist
+        //   // if (getEnv().OPENAI_API_KEY) {
+        //   //   createOpenAIConfig();
+        //   }
+        //   break;
         case 'features':
-          featureFlags.semanticAnalysis();
+          // featureFlags.semanticAnalysis(); // REMOVED - tables don't exist
           break;
         case 'ingestion':
           ingestionSettings.batchSize();
@@ -256,7 +257,7 @@ export const configMonitoring = {
         database: env.DB_NAME,
       },
       features: {
-        semanticAnalysis: featureFlags.semanticAnalysis(),
+        // semanticAnalysis: featureFlags.semanticAnalysis(), // REMOVED - tables don't exist
         eventProcessing: featureFlags.eventProcessing(),
         marketProcessing: featureFlags.marketProcessing(),
         metrics: featureFlags.metrics(),

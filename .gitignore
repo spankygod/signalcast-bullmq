@@ -96,3 +96,4 @@ temp/
 ehthumbs.db
 Thumbs.db
 *.md
+.claude/

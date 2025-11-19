@@ -7,7 +7,9 @@
 export * from './connection';
 export * from './events';
 export * from './markets';
-export * from './semantic-groups';
+export * from './tags';
+export * from './event-tags';
+export * from './transaction-manager';
 
 // Re-export API stability utilities
 export * from '../../utils/api-stability';

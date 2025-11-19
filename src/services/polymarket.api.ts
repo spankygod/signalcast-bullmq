@@ -415,20 +415,20 @@ class ApiCache {
 
 export class PolymarketApiClient {
   private client: AxiosInstance;
-  private context7Client: AxiosInstance;
   private config: ApiConfig;
   private rateLimiter: RateLimiter;
   private cache: ApiCache;
   private circuitBreaker: CircuitBreaker;
+  private cacheCleanupInterval?: NodeJS.Timeout;
   private logger = createComponentLogger('polymarket-api');
 
   constructor(options: PolymarketApiOptions = {}) {
-    this.config = createApiConfig().polymarket;
+    this.config = createApiConfig().polymarket as any;
 
     // Create main axios instance for Gamma API
     this.client = axios.create({
-      baseURL: this.config.baseUrl,
-      timeout: options.timeout || this.config.timeout,
+      baseURL: (this.config as any).baseUrl,
+      timeout: options.timeout || (this.config as any).timeout,
       headers: {
         'Content-Type': 'application/json',
         'User-Agent': 'signalcast-ingestion/1.0.0',
@@ -436,25 +436,13 @@ export class PolymarketApiClient {
       },
     });
 
-    // Create Context7 axios instance for additional market data
-    this.context7Client = axios.create({
-      baseURL: this.config.context7Url,
-      timeout: options.timeout || this.config.timeout,
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'signalcast-ingestion/1.0.0',
-        'Accept': 'application/json',
-      },
-    });
-
-    // Set up request/response interceptors for both clients
+    // Set up request/response interceptors
     this.setupInterceptors();
-    this.setupContext7Interceptors();
 
     // Initialize rate limiter
     this.rateLimiter = new RateLimiter(
-      this.config.rateLimit.requestsPerSecond,
-      this.config.rateLimit.burstSize
+      (this.config as any).rateLimit.requestsPerSecond,
+      (this.config as any).rateLimit.burstSize
     );
 
     // Initialize cache
@@ -472,14 +460,14 @@ export class PolymarketApiClient {
       },
     });
 
-    // Start cache cleanup interval
-    setInterval(() => this.cache.cleanup(), 60 * 1000); // Every minute
+    // Start cache cleanup interval with proper tracking
+    this.cacheCleanupInterval = setInterval(() => this.cache.cleanup(), 60 * 1000); // Every minute
 
     this.logger.info('Polymarket API client initialized', {
       context: {
-        baseUrl: this.config.baseUrl,
+        baseUrl: (this.config as any).baseUrl,
         timeout: this.client.defaults.timeout,
-        rateLimit: this.config.rateLimit,
+        rateLimit: (this.config as any).rateLimit,
       },
     });
   }
@@ -504,24 +492,32 @@ export class PolymarketApiClient {
         // Apply rate limiting
         await this.rateLimiter.acquire();
 
-        // Build query parameters
+        // Build query parameters using Polymarket's documented format
         const queryParams = new URLSearchParams();
+
+        // Always include order and ascending parameters as per documentation
+        queryParams.append('order', 'id');
+        queryParams.append('ascending', 'false');
+
+        // Default to closed=false for active events unless specified otherwise
+        if (params.closed !== undefined) {
+          queryParams.append('closed', params.closed.toString());
+        } else {
+          queryParams.append('closed', 'false'); // Default to active events only
+        }
 
         if (params.limit) queryParams.append('limit', params.limit.toString());
         if (params.offset) queryParams.append('offset', params.offset.toString());
         if (params.active !== undefined) queryParams.append('active', params.active.toString());
-        if (params.closed !== undefined) queryParams.append('closed', params.closed.toString());
         if (params.featured !== undefined) queryParams.append('featured', params.featured.toString());
         if (params.category) queryParams.append('category', params.category);
         if (params.tags) queryParams.append('tags', params.tags.join(','));
-        if (params.sortBy) queryParams.append('sortBy', params.sortBy);
-        if (params.sortOrder) queryParams.append('sortOrder', params.sortOrder);
 
-        const url = queryParams.toString() ? `/events?${queryParams.toString()}` : '/events';
+        const url = `/events?${queryParams.toString()}`;
 
         this.logger.debug(`Fetching events from Gamma API`, {
           context: {
-            url: `${this.config.baseUrl}${url}`,
+            url: `${(this.config as any).baseUrl}${url}`,
             params,
             operation,
           },
@@ -533,8 +529,8 @@ export class PolymarketApiClient {
             return result;
           },
           {
-            maxAttempts: this.config.retries,
-            baseDelay: this.config.retryDelay,
+            maxAttempts: (this.config as any).retries,
+            baseDelay: (this.config as any).retryDelay,
             retryCondition: defaultRetryCondition,
             name: `${operation}-request`,
           }
@@ -555,6 +551,7 @@ export class PolymarketApiClient {
             count: result.data?.length || 0,
             operation,
             params,
+            url,
           },
         });
 
@@ -598,8 +595,8 @@ export class PolymarketApiClient {
             return result;
           },
           {
-            maxAttempts: this.config.retries,
-            baseDelay: this.config.retryDelay,
+            maxAttempts: (this.config as any).retries,
+            baseDelay: (this.config as any).retryDelay,
             retryCondition: defaultRetryCondition,
             name: `${operation}-request`,
           }
@@ -649,25 +646,33 @@ export class PolymarketApiClient {
         // Apply rate limiting
         await this.rateLimiter.acquire();
 
-        // Build query parameters
+        // Build query parameters using Polymarket's documented format
         const queryParams = new URLSearchParams();
+
+        // Always include order and ascending parameters as per documentation
+        queryParams.append('order', 'id');
+        queryParams.append('ascending', 'false');
+
+        // Default to closed=false for active markets unless specified otherwise
+        if (params.closed !== undefined) {
+          queryParams.append('closed', params.closed.toString());
+        } else {
+          queryParams.append('closed', 'false'); // Default to active markets only
+        }
 
         if (params.limit) queryParams.append('limit', params.limit.toString());
         if (params.offset) queryParams.append('offset', params.offset.toString());
         if (params.eventId) queryParams.append('eventId', params.eventId);
         if (params.active !== undefined) queryParams.append('active', params.active.toString());
-        if (params.closed !== undefined) queryParams.append('closed', params.closed.toString());
         if (params.featured !== undefined) queryParams.append('featured', params.featured.toString());
         if (params.conditionId) queryParams.append('conditionId', params.conditionId);
         if (params.marketType) queryParams.append('marketType', params.marketType);
-        if (params.sortBy) queryParams.append('sortBy', params.sortBy);
-        if (params.sortOrder) queryParams.append('sortOrder', params.sortOrder);
 
-        const url = queryParams.toString() ? `/markets?${queryParams.toString()}` : '/markets';
+        const url = `/markets?${queryParams.toString()}`;
 
         this.logger.debug(`Fetching markets from Gamma API`, {
           context: {
-            url: `${this.config.baseUrl}${url}`,
+            url: `${(this.config as any).baseUrl}${url}`,
             params,
             operation,
           },
@@ -679,8 +684,8 @@ export class PolymarketApiClient {
             return result;
           },
           {
-            maxAttempts: this.config.retries,
-            baseDelay: this.config.retryDelay,
+            maxAttempts: (this.config as any).retries,
+            baseDelay: (this.config as any).retryDelay,
             retryCondition: defaultRetryCondition,
             name: `${operation}-request`,
           }
@@ -701,6 +706,7 @@ export class PolymarketApiClient {
             count: result.data?.length || 0,
             operation,
             params,
+            url,
           },
         });
 
@@ -743,7 +749,7 @@ export class PolymarketApiClient {
 
         this.logger.debug(`Fetching prices from Gamma API`, {
           context: {
-            url: `${this.config.baseUrl}${url}`,
+            url: `${(this.config as any).baseUrl}${url}`,
             params,
             operation,
           },
@@ -755,8 +761,8 @@ export class PolymarketApiClient {
             return result;
           },
           {
-            maxAttempts: this.config.retries,
-            baseDelay: this.config.retryDelay,
+            maxAttempts: (this.config as any).retries,
+            baseDelay: (this.config as any).retryDelay,
             retryCondition: defaultRetryCondition,
             name: `${operation}-request`,
           }
@@ -828,6 +834,17 @@ export class PolymarketApiClient {
   }
 
   /**
+   * Cleanup method to properly release resources
+   */
+  cleanup(): void {
+    if (this.cacheCleanupInterval) {
+      clearInterval(this.cacheCleanupInterval);
+      this.cacheCleanupInterval = undefined;
+      this.logger.info('Cache cleanup interval cleared');
+    }
+  }
+
+  /**
    * Tests API connectivity
    */
   async testConnection(): Promise<boolean> {
@@ -835,18 +852,11 @@ export class PolymarketApiClient {
       // Test Gamma API
       const gammaResponse = await this.getEvents({ limit: 1 });
       if (!gammaResponse.success) {
-        this.logger.error('Gamma API connection test failed', gammaResponse.error as string);
+        this.logger.error('Gamma API connection test failed', new Error(gammaResponse.error as string || 'Unknown error'));
         return false;
       }
 
-      // Test Context7 API with a simple request
-      const context7Response = await this.context7Client.get('/health');
-      if (context7Response.status !== 200) {
-        this.logger.error('Context7 API connection test failed');
-        return false;
-      }
-
-      this.logger.info('Both Gamma and Context7 APIs are reachable');
+      this.logger.info('Gamma API is reachable');
       return true;
     } catch (error) {
       this.logger.error('API connection test failed', error instanceof Error ? error : new Error(String(error)));
@@ -854,132 +864,7 @@ export class PolymarketApiClient {
     }
   }
 
-  /**
-   * Fetches additional market data from Context7 API
-   */
-  async getMarketDataFromContext7(marketId: string): Promise<PolymarketApiResponse<any>> {
-    const operation = 'get-market-context7';
-    const cacheKey = `market-context7:${marketId}`;
-
-    try {
-      return await this.circuitBreaker.execute(async () => {
-        // Check cache first
-        const cached = this.cache.get<PolymarketApiResponse<any>>(cacheKey);
-        if (cached) {
-          return cached;
-        }
-
-        // Apply rate limiting
-        await this.rateLimiter.acquire();
-
-        const url = `/markets/${marketId}/context`;
-
-        this.logger.debug(`Fetching market data from Context7`, {
-          context: {
-            marketId,
-            url: `${this.config.polymarket.context7Url}${url}`,
-            operation,
-          },
-        });
-
-        const response = await retry(
-          async () => {
-            const result = await this.context7Client.get(url);
-            return result;
-          },
-          {
-            maxAttempts: this.config.polymarket.retries,
-            baseDelay: this.config.polymarket.retryDelay,
-            retryCondition: defaultRetryCondition,
-            name: `${operation}-request`,
-          }
-        );
-
-        const result: PolymarketApiResponse<any> = {
-          success: true,
-          data: response.data,
-        };
-
-        // Cache Context7 data for 5 minutes
-        this.cache.set(cacheKey, result, 5 * 60 * 1000);
-
-        this.logger.info(`Successfully fetched market data from Context7`, {
-          context: {
-            marketId,
-            operation,
-          },
-        });
-
-        return result;
-      });
-    } catch (error) {
-      return this.handleApiError(error, operation);
-    }
-  }
-
-  /**
-   * Fetches token metadata from Context7 API
-   */
-  async getTokenMetadata(tokenId: string): Promise<PolymarketApiResponse<any>> {
-    const operation = 'get-token-metadata';
-    const cacheKey = `token-metadata:${tokenId}`;
-
-    try {
-      return await this.circuitBreaker.execute(async () => {
-        // Check cache first
-        const cached = this.cache.get<PolymarketApiResponse<any>>(cacheKey);
-        if (cached) {
-          return cached;
-        }
-
-        // Apply rate limiting
-        await this.rateLimiter.acquire();
-
-        const url = `/tokens/${tokenId}/metadata`;
-
-        this.logger.debug(`Fetching token metadata from Context7`, {
-          context: {
-            tokenId,
-            url: `${this.config.polymarket.context7Url}${url}`,
-            operation,
-          },
-        });
-
-        const response = await retry(
-          async () => {
-            const result = await this.context7Client.get(url);
-            return result;
-          },
-          {
-            maxAttempts: this.config.polymarket.retries,
-            baseDelay: this.config.polymarket.retryDelay,
-            retryCondition: defaultRetryCondition,
-            name: `${operation}-request`,
-          }
-        );
-
-        const result: PolymarketApiResponse<any> = {
-          success: true,
-          data: response.data,
-        };
-
-        // Cache token metadata for 10 minutes
-        this.cache.set(cacheKey, result, 10 * 60 * 1000);
-
-        this.logger.info(`Successfully fetched token metadata from Context7`, {
-          context: {
-            tokenId,
-            operation,
-          },
-        });
-
-        return result;
-      });
-    } catch (error) {
-      return this.handleApiError(error, operation);
-    }
-  }
-
+  
   /**
    * Sets up axios interceptors for logging and error handling
    */
@@ -1045,71 +930,7 @@ export class PolymarketApiClient {
     );
   }
 
-  /**
-   * Sets up Context7 axios interceptors for logging and error handling
-   */
-  private setupContext7Interceptors(): void {
-    // Request interceptor
-    this.context7Client.interceptors.request.use(
-      (config) => {
-        this.logger.debug(`Context7 Request: ${config.method?.toUpperCase()} ${config.url}`, {
-          context: {
-            method: config.method?.toUpperCase(),
-            url: config.url,
-            headers: config.headers,
-            params: config.params,
-          },
-        });
-
-        return config;
-      },
-      (error) => {
-        this.logger.error('Context7 Request Error', error);
-        return Promise.reject(error);
-      }
-    );
-
-    // Response interceptor
-    this.context7Client.interceptors.response.use(
-      (response) => {
-        this.logger.debug(`Context7 Response: ${response.status} ${response.config.url}`, {
-          context: {
-            status: response.status,
-            url: response.config.url,
-            responseSize: JSON.stringify(response.data).length,
-            duration: response.headers['x-response-time'],
-          },
-        });
-
-        return response;
-      },
-      (error) => {
-        if (error.response) {
-          this.logger.error(`Context7 Response Error: ${error.response.status} ${error.config?.url}`, {
-            context: {
-              status: error.response.status,
-              url: error.config?.url,
-              data: error.response.data,
-              headers: error.response.headers,
-            },
-          });
-        } else if (error.request) {
-          this.logger.error('Context7 Network Error', {
-            context: {
-              url: error.config?.url,
-              message: error.message,
-              code: error.code,
-            },
-          });
-        } else {
-          this.logger.error('Context7 Request Setup Error', error);
-        }
-
-        return Promise.reject(error);
-      }
-    );
-  }
-
+  
   /**
    * Handles API errors and converts them to consistent response format
    */

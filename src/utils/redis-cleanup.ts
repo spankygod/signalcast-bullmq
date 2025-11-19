@@ -152,7 +152,8 @@ export class RedisCleanupManager {
 
           return false;
         } catch (error) {
-          logger.warn('Failed to process idempotency record', error instanceof Error ? error : new Error(String(error)), {
+          logger.warn('Failed to process idempotency record', {
+            error: error instanceof Error ? error : new Error(String(error)),
             key: keyInfo.key,
           });
           throw error;
@@ -246,7 +247,8 @@ export class RedisCleanupManager {
 
             keysToProcess.push(keyInfo);
           } catch (error) {
-            logger.warn('Failed to get key info during scan', error instanceof Error ? error : new Error(String(error)), {
+            logger.warn('Failed to get key info during scan', {
+              error: error instanceof Error ? error : new Error(String(error)),
               key,
             });
           }
@@ -276,7 +278,8 @@ export class RedisCleanupManager {
                 error: errorMessage,
               });
 
-              logger.warn('Failed to process key during cleanup', error instanceof Error ? error : new Error(String(error)), {
+              logger.warn('Failed to process key during cleanup', {
+                error: error instanceof Error ? error : new Error(String(error)),
                 key: keyInfo.key,
               });
 
@@ -444,7 +447,7 @@ export class RedisCleanupManager {
 
     for (const line of memoryLines) {
       if (line.includes('used_memory_human:')) {
-        const memoryStr = line.split(':')[1];
+        const memoryStr = line.split(':')[1] || '';
         totalMemory = this.parseMemoryString(memoryStr);
       }
     }

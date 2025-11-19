@@ -37,8 +37,7 @@ const envSchema = z
 
     // API Configuration
     POLYMARKET_BASE_URL: z.string().url().default('https://gamma-api.polymarket.com'),
-    POLYMARKET_CONTEXT7_URL: z.string().url().default('https://context7.polymarket.com'),
-    POLYMARKET_WS_URL: z.string().url().default('wss://gamma-ws.polymarket.com'),
+    POLYMARKET_WS_URL: z.string().url().default('wss://ws.polymarket.com'),
     POLYMARKET_TIMEOUT: z.coerce.number().int().positive().default(30000),
     POLYMARKET_RETRIES: z.coerce.number().int().min(0).default(3),
     POLYMARKET_RETRY_DELAY: z.coerce.number().int().min(0).default(1000),
@@ -50,7 +49,7 @@ const envSchema = z
     DB_PORT: z.coerce.number().int().positive().default(5432),
     DB_NAME: z.string().min(1).default('prediction_market'),
     DB_USER: z.string().min(1).default('postgres'),
-    DB_PASSWORD: z.string().min(1),
+    DB_PASSWORD: z.string().optional(),
     DB_SSL: z.enum(['true', 'false']).transform(Boolean).default(false),
     DB_MAX_CONNECTIONS: z.coerce.number().int().min(1).default(20),
     DB_IDLE_TIMEOUT: z.coerce.number().int().positive().default(30000),
@@ -65,29 +64,37 @@ const envSchema = z
     LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
     LOG_PRETTY_PRINT: z.enum(['true', 'false']).transform(Boolean).default(true),
     LOG_TIMESTAMP: z.enum(['true', 'false']).transform(Boolean).default(true),
+    LOG_CLI_COLORS: z.enum(['true', 'false']).transform(Boolean).default(true),
     LOG_FILE_ENABLED: z.enum(['true', 'false']).transform(Boolean).default(false),
     LOG_FILE_PATH: z.string().optional(),
     LOG_FILE_MAX_SIZE: z.string().optional(),
     LOG_FILE_MAX_FILES: z.coerce.number().int().min(1).default(5),
 
     // Feature Flags
-    ENABLE_SEMANTIC_ANALYSIS: z.enum(['true', 'false']).transform(Boolean).default(true),
+    // ENABLE_SEMANTIC_ANALYSIS: z.enum(['true', 'false']).transform(Boolean).default(false), // REMOVED - tables don't exist
     ENABLE_EVENT_PROCESSING: z.enum(['true', 'false']).transform(Boolean).default(true),
     ENABLE_MARKET_PROCESSING: z.enum(['true', 'false']).transform(Boolean).default(true),
     ENABLE_METRICS: z.enum(['true', 'false']).transform(Boolean).default(false),
     ENABLE_HEALTH_CHECKS: z.enum(['true', 'false']).transform(Boolean).default(true),
+
+    // Event Filtering Features
+    SKIP_SPORTS_EVENTS: z.enum(['true', 'false']).transform(Boolean).default(true),
+    REQUIRE_DB_FIELDS: z.enum(['true', 'false']).transform(Boolean).default(true),
+    ENABLE_DB_FIELD_FILTER: z.enum(['true', 'false']).transform(Boolean).default(true),
 
     // Ingestion Settings
     INGESTION_BATCH_SIZE: z.coerce.number().int().min(1).default(100),
     INGESTION_INTERVAL_MS: z.coerce.number().int().min(1000).default(300000), // 5 minutes
     INGESTION_MAX_RETRIES: z.coerce.number().int().min(0).default(3),
     INGESTION_RETRY_DELAY_MS: z.coerce.number().int().min(0).default(5000),
+    INGESTION_API_DELAY_MS: z.coerce.number().int().min(100).default(1200), // 1.2 seconds for rate limiting
 
-    // OpenAI Configuration (for semantic analysis)
-    OPENAI_API_KEY: z.string().optional(),
-    OPENAI_MODEL: z.string().default('text-embedding-ada-002'),
-    OPENAI_MAX_RETRIES: z.coerce.number().int().min(0).default(3),
-    OPENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
+    // OpenAI Configuration (for semantic analysis) - REMOVED
+    // Semantic analysis tables don't exist in database schema
+    // OPENAI_API_KEY: z.string().optional(),
+    // OPENAI_MODEL: z.string().default('text-embedding-ada-002'),
+    // OPENAI_MAX_RETRIES: z.coerce.number().int().min(0).default(3),
+    // OPENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
 
     // Health Check Configuration
     HEALTH_CHECK_PORT: z.coerce.number().int().positive().default(3001),
@@ -110,19 +117,20 @@ const envSchema = z
       path: ['LOG_FILE_PATH'],
     }
   )
-  .refine(
-    (data) => {
-      // If semantic analysis is enabled, require OpenAI API key
-      if (data.ENABLE_SEMANTIC_ANALYSIS && !data.OPENAI_API_KEY) {
-        return false;
-      }
-      return true;
-    },
-    {
-      message: 'OPENAI_API_KEY is required when ENABLE_SEMANTIC_ANALYSIS is true',
-      path: ['OPENAI_API_KEY'],
-    }
-  );
+  // NOTE: Semantic analysis validation removed - feature disabled as tables don't exist in schema
+// .refine(
+//   (data) => {
+//     // If semantic analysis is enabled, require OpenAI API key
+//     if (data.ENABLE_SEMANTIC_ANALYSIS && !data.OPENAI_API_KEY) {
+//       return false;
+//     }
+//     return true;
+//   },
+//   {
+//     message: 'OPENAI_API_KEY is required when ENABLE_SEMANTIC_ANALYSIS is true',
+//     path: ['OPENAI_API_KEY'],
+//   }
+// );
 
 // Type inference for the validated environment
 export type ValidatedEnv = z.infer<typeof envSchema>;
@@ -199,7 +207,7 @@ export function createBullMQConfig(): BullMQConfig {
     concurrency: {
       eventProcessor: env.BULLMQ_EVENT_CONCURRENCY,
       marketProcessor: env.BULLMQ_MARKET_CONCURRENCY,
-      semanticAnalysis: env.BULLMQ_SEMANTIC_CONCURRENCY,
+      // semanticAnalysis: env.BULLMQ_SEMANTIC_CONCURRENCY, // REMOVED - tables don't exist
     },
   };
 }
@@ -213,7 +221,6 @@ export function createApiConfig(): ApiConfig {
   return {
     polymarket: {
       baseUrl: env.POLYMARKET_BASE_URL,
-      context7Url: env.POLYMARKET_CONTEXT7_URL,
       wsUrl: env.POLYMARKET_WS_URL,
       timeout: env.POLYMARKET_TIMEOUT,
       retries: env.POLYMARKET_RETRIES,
@@ -255,6 +262,7 @@ export function createLoggingConfig(): LoggingConfig {
     level: env.LOG_LEVEL,
     prettyPrint: env.LOG_PRETTY_PRINT,
     timestamp: env.LOG_TIMESTAMP,
+    cliColors: env.LOG_CLI_COLORS,
     file: env.LOG_FILE_ENABLED
       ? {
           enabled: true,
@@ -289,7 +297,7 @@ export function validateRequiredEnv(): {
  * Feature flags extracted from environment
  */
 export const featureFlags = {
-  semanticAnalysis: () => getEnv().ENABLE_SEMANTIC_ANALYSIS,
+  // semanticAnalysis: () => getEnv().ENABLE_SEMANTIC_ANALYSIS, // REMOVED - tables don't exist
   eventProcessing: () => getEnv().ENABLE_EVENT_PROCESSING,
   marketProcessing: () => getEnv().ENABLE_MARKET_PROCESSING,
   metrics: () => getEnv().ENABLE_METRICS,
@@ -307,18 +315,19 @@ export const ingestionSettings = {
 };
 
 /**
- * OpenAI configuration (for semantic analysis)
+ * OpenAI configuration (for semantic analysis) - REMOVED
+ * Tables don't exist in database schema
  */
-export function createOpenAIConfig() {
-  const env = getEnv();
-
-  return {
-    apiKey: env.OPENAI_API_KEY!,
-    model: env.OPENAI_MODEL,
-    maxRetries: env.OPENAI_MAX_RETRIES,
-    timeout: env.OPENAI_TIMEOUT_MS,
-  };
-}
+// export function createOpenAIConfig() {
+//   const env = getEnv();
+//
+//   return {
+//     apiKey: env.OPENAI_API_KEY!,
+//     model: env.OPENAI_MODEL,
+//     maxRetries: env.OPENAI_MAX_RETRIES,
+//     timeout: env.OPENAI_TIMEOUT_MS,
+//   };
+// }
 
 /**
  * Health check configuration

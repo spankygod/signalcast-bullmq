@@ -798,23 +798,28 @@ export class QueueHealthMonitor extends EventEmitter {
         [AlertSeverity.WARNING]: 'Increased job processing delays',
         [AlertSeverity.ERROR]: 'Significant processing delays',
         [AlertSeverity.CRITICAL]: 'System may become unresponsive',
+        [AlertSeverity.INFO]: 'Queue depth monitoring active',
       },
       errorRate: {
+        [AlertSeverity.INFO]: 'Error rate monitoring active',
         [AlertSeverity.WARNING]: 'Some jobs failing consistently',
         [AlertSeverity.ERROR]: 'High job failure rate affecting reliability',
         [AlertSeverity.CRITICAL]: 'System reliability severely compromised',
       },
       throughput: {
+        [AlertSeverity.INFO]: 'Throughput monitoring active',
         [AlertSeverity.WARNING]: 'Reduced processing performance',
         [AlertSeverity.ERROR]: 'Poor system performance',
         [AlertSeverity.CRITICAL]: 'System barely processing jobs',
       },
       memoryUsage: {
+        [AlertSeverity.INFO]: 'Memory usage monitoring active',
         [AlertSeverity.WARNING]: 'High memory consumption',
         [AlertSeverity.ERROR]: 'Very high memory usage - risk of instability',
         [AlertSeverity.CRITICAL]: 'Critical memory usage - imminent crash risk',
       },
       workerUtilization: {
+        [AlertSeverity.INFO]: 'Worker utilization monitoring active',
         [AlertSeverity.WARNING]: 'Workers heavily utilized',
         [AlertSeverity.ERROR]: 'Workers overloaded - performance degradation',
         [AlertSeverity.CRITICAL]: 'Workers saturated - system failure imminent',
@@ -823,6 +828,7 @@ export class QueueHealthMonitor extends EventEmitter {
         [AlertSeverity.WARNING]: 'Increased job retries',
         [AlertSeverity.ERROR]: 'High retry rate - resource waste',
         [AlertSeverity.CRITICAL]: 'Excessive retries - system overwhelmed',
+        [AlertSeverity.INFO]: 'Retry rate monitoring active',
       },
     };
 
@@ -835,26 +841,31 @@ export class QueueHealthMonitor extends EventEmitter {
   private getRecommendedActions(metricName: string, severity: AlertSeverity): string[] {
     const actions: Record<string, Record<AlertSeverity, string[]>> = {
       queueDepth: {
+        [AlertSeverity.INFO]: ['Continue monitoring queue depth'],
         [AlertSeverity.WARNING]: ['Monitor queue depth', 'Consider worker scaling'],
         [AlertSeverity.ERROR]: ['Scale up workers', 'Implement job prioritization'],
         [AlertSeverity.CRITICAL]: ['Immediate worker scaling', 'Pause non-critical jobs', 'Alert operations'],
       },
       errorRate: {
+        [AlertSeverity.INFO]: ['Continue monitoring error rate'],
         [AlertSeverity.WARNING]: ['Investigate error patterns', 'Check job configurations'],
         [AlertSeverity.ERROR]: ['Analyze error logs', 'Review job logic', 'Check dependencies'],
         [AlertSeverity.CRITICAL]: ['Emergency investigation required', 'Consider rolling back changes'],
       },
       throughput: {
+        [AlertSeverity.INFO]: ['Continue monitoring throughput'],
         [AlertSeverity.WARNING]: ['Optimize job processing', 'Check resource constraints'],
         [AlertSeverity.ERROR]: ['Profile job performance', 'Scale resources'],
         [AlertSeverity.CRITICAL]: ['Immediate performance optimization required'],
       },
       memoryUsage: {
+        [AlertSeverity.INFO]: ['Continue monitoring memory usage'],
         [AlertSeverity.WARNING]: ['Monitor memory trends', 'Check for leaks'],
         [AlertSeverity.ERROR]: ['Investigate memory usage', 'Consider memory optimization'],
         [AlertSeverity.CRITICAL]: ['Immediate memory cleanup required', 'Consider restart'],
       },
       workerUtilization: {
+        [AlertSeverity.INFO]: ['Continue monitoring worker utilization'],
         [AlertSeverity.WARNING]: ['Monitor worker performance', 'Consider scaling'],
         [AlertSeverity.ERROR]: ['Scale workers', 'Optimize job distribution'],
         [AlertSeverity.CRITICAL]: ['Emergency scaling required', 'Pause job submission'],
@@ -863,6 +874,7 @@ export class QueueHealthMonitor extends EventEmitter {
         [AlertSeverity.WARNING]: ['Review retry logic', 'Check job configurations'],
         [AlertSeverity.ERROR]: ['Investigate retry causes', 'Optimize retry strategy'],
         [AlertSeverity.CRITICAL]: ['Disable automatic retries', 'Manual intervention required'],
+        [AlertSeverity.INFO]: ['Continue monitoring retry patterns'],
       },
     };
 

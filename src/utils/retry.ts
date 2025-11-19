@@ -171,6 +171,7 @@ export class CircuitBreaker {
   private successes = 0;
   private lastFailureTime?: number;
   private lastSuccessTime?: number;
+  private nextRetryTime?: number;
   private halfOpenCalls = 0;
   private readonly options: Required<CircuitBreakerOptions>;
   private readonly name: string;
@@ -312,7 +313,18 @@ export class CircuitBreaker {
       this.halfOpenCalls = 0;
     }
 
-    this.options.onStateChange(oldState, newState);
+    // Cleanup on state change to prevent memory leaks
+    if (newState === 'closed') {
+      this.failures = 0;
+      this.lastFailureTime = undefined;
+      this.nextRetryTime = undefined;
+    }
+
+    try {
+      this.options.onStateChange(oldState, newState);
+    } catch (callbackError) {
+      logger.error(`Circuit breaker callback error: ${this.name}`, callbackError instanceof Error ? callbackError : new Error(String(callbackError)));
+    }
 
     logger.debug(`Circuit breaker state changed: ${this.name}`, {
       oldState,
@@ -414,7 +426,7 @@ export async function retry<T>(
             attempt,
             totalAttempts: stats.attempts,
             totalDuration: duration,
-            error: err.message,
+            error: err instanceof Error ? err : new Error(String(err)),
             errorType: err.constructor.name,
           });
         } else {
@@ -465,7 +477,7 @@ export async function retry<T>(
         attempt,
         totalAttempts: stats.attempts,
         nextDelay: delay,
-        error: err.message,
+        error: err instanceof Error ? err : new Error(String(err)),
         errorType: err.constructor.name,
       });
 

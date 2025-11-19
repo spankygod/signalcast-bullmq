@@ -4,7 +4,7 @@
  */
 
 import { Worker, Job } from 'bullmq';
-import { queueManager, getDefaultBullMQConfig } from '../config/bullmq';
+import { queueManager, getDefaultBullMQConfig, getBullMQConnection } from '../config/bullmq';
 import { createEventsQueue, createMarketsQueue } from '../queues';
 import { createEventJobData, createMarketJobData, processBatchEvents, processBatchMarkets } from '../jobs';
 import { PolymarketEvent, PolymarketMarket, JobResult, UUIDString, FetchEventsJobData } from '../types';
@@ -130,19 +130,18 @@ export class BootstrapWorker {
    */
   private createWorker(): Worker<BootstrapJobData> {
     const bullMQConfig = getDefaultBullMQConfig();
-    const redisConnection = queueManager.getBullMQConnection();
+    const redisConnection = getBullMQConnection();
 
     return new Worker(
       'bootstrap-worker',
       this.jobProcessor.bind(this),
       {
-        connection: redisConnection,
+        connection: redisConnection as any,
         concurrency: 1, // Bootstrap jobs should run one at a time
         stalledInterval: 60000,
         maxStalledCount: 1,
-        retryProcessDelay: this.config.retryDelay,
-        removeOnComplete: 10,
-        removeOnFail: 5,
+                removeOnComplete: { count: 10 },
+        removeOnFail: { count: 5 },
       }
     );
   }
@@ -215,7 +214,12 @@ export class BootstrapWorker {
         totalSuccessful: progress.successfulItems,
         totalFailed: progress.failedItems,
         processingTime: Date.now() - progress.startTime.getTime(),
-        errors: progress.errors.length > 0 ? progress.errors : [errorMessage],
+        errors: progress.errors?.length > 0 ? progress.errors : [errorMessage],
+        summary: {
+          eventsProcessed: jobData.type === 'bootstrap-events' ? progress.processedItems : undefined,
+          marketsProcessed: jobData.type === 'bootstrap-markets' ? progress.processedItems : undefined,
+          avgProcessingTime: progress.processedItems > 0 ? (Date.now() - progress.startTime.getTime()) / progress.processedItems : undefined,
+        },
       };
 
       throw error;

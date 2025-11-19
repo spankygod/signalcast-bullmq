@@ -86,15 +86,36 @@ function createLoggerOptions(config: LoggingConfig): LoggerOptions {
 
   // Add pretty printing for development
   if (config.prettyPrint && process.env.NODE_ENV === 'development') {
+    // Check if we should use colors (TTY detection + config)
+    const shouldUseColors = config.cliColors &&
+      process.stdout.isTTY &&
+      process.env.NO_COLOR !== '1';
+
     return {
       ...baseOptions,
       transport: {
         target: 'pino-pretty',
         options: {
-          colorize: true,
+          colorize: shouldUseColors,
+          colorizeObjects: shouldUseColors,
           translateTime: 'HH:MM:ss Z',
           ignore: 'pid,hostname',
-          messageFormat: '{msg} {context.jobId}',
+          messageFormat: shouldUseColors ? '{msg} {context.jobId}' : '{msg} {context.jobId}',
+          customColors: shouldUseColors ? 'err:red,warn:yellow,info:green,debug:gray,fatal:bold red' : undefined,
+          customPrettifiers: shouldUseColors ? {
+            time: (timestamp: string) => `\x1b[34m${timestamp}\x1b[0m`, // Blue timestamps
+            level: (label: string) => {
+              const colors: Record<string, string> = {
+                'INFO': '\x1b[32mINFO\x1b[0m',     // Green for success/info
+                'WARN': '\x1b[33mWARN\x1b[0m',     // Yellow for warnings
+                'ERROR': '\x1b[31mERROR\x1b[0m',   // Red for errors
+                'FATAL': '\x1b[1;31mFATAL\x1b[0m', // Bold red for fatal
+                'DEBUG': '\x1b[90mDEBUG\x1b[0m',   // Gray for debug
+                'TRACE': '\x1b[37mTRACE\x1b[0m'    // Dim white for trace
+              };
+              return colors[label] || label;
+            }
+          } : undefined,
         },
       },
     };

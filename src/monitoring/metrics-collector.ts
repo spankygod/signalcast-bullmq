@@ -181,7 +181,7 @@ export class PerformanceMetricsCollector extends EventEmitter {
       this.recordQueueMetric(queue.name, 'job_waiting', { jobId });
     });
 
-    queue.on('active', (job) => {
+    queue.on('active' as any, (job: any) => {
       this.recordQueueMetric(queue.name, 'job_active', {
         jobId: job.id,
         timestamp: Date.now()
@@ -189,7 +189,7 @@ export class PerformanceMetricsCollector extends EventEmitter {
       job['startProcessing'] = Date.now();
     });
 
-    queue.on('completed', (job) => {
+    queue.on('completed' as any, (job: any) => {
       const startProcessing = job['startProcessing'];
       const duration = startProcessing ? Date.now() - startProcessing : 0;
 
@@ -212,7 +212,7 @@ export class PerformanceMetricsCollector extends EventEmitter {
       });
     });
 
-    queue.on('failed', (job, error) => {
+    queue.on('failed' as any, (job: any, error: any) => {
       const startProcessing = job['startProcessing'];
       const duration = startProcessing ? Date.now() - startProcessing : 0;
 
@@ -247,6 +247,7 @@ export class PerformanceMetricsCollector extends EventEmitter {
       this.recordPerformance({
         operation: 'worker_start',
         component: 'worker',
+        duration: 0, // Add missing duration property
         metadata: {
           workerName,
           jobId: job.id,
@@ -254,49 +255,52 @@ export class PerformanceMetricsCollector extends EventEmitter {
         },
         success: true,
         tags: { workerName },
-      });
+      } as any);
     });
 
     worker.on('completed', (job) => {
       this.recordPerformance({
         operation: 'worker_complete',
         component: 'worker',
+        duration: 0, // Add missing duration property
         metadata: {
           workerName,
           jobId: job.id
         },
         success: true,
         tags: { workerName },
-      });
+      } as any);
     });
 
     worker.on('failed', (job, error) => {
       this.recordPerformance({
         operation: 'worker_failed',
         component: 'worker',
+        duration: 0, // Add missing duration property
         metadata: {
           workerName,
           jobId: job.id,
-          error: error.message
+          error: error?.message || String(error)
         },
         success: false,
-        error: error.message,
+        error: error?.message || String(error),
         tags: { workerName },
-      });
+      } as any);
     });
 
     worker.on('error', (error) => {
       this.recordPerformance({
         operation: 'worker_error',
         component: 'worker',
+        duration: 0, // Add missing duration
         metadata: {
           workerName,
-          error: error.message
+          error: error?.message || String(error)
         },
         success: false,
-        error: error.message,
+        error: error?.message || String(error),
         tags: { workerName },
-      });
+      } as any);
     });
   }
 
@@ -368,10 +372,11 @@ export class PerformanceMetricsCollector extends EventEmitter {
     this.recordPerformance({
       operation: `queue_${operation}`,
       component: 'queue',
+      duration: 0, // Add missing duration
       metadata: { queueName, ...metadata },
       success: true,
       tags: { queueName },
-    });
+    } as any);
   }
 
   /**
@@ -508,7 +513,7 @@ export class PerformanceMetricsCollector extends EventEmitter {
     for (const [key, counter] of this.performanceCounters.entries()) {
       if (!component || key.startsWith(component)) {
         if (!operation || key.endsWith(operation)) {
-          counters.push({ ...counter, operation: key });
+          counters.push({ ...counter } as any); // Remove operation property
         }
       }
     }
@@ -767,7 +772,7 @@ export class PerformanceMetricsCollector extends EventEmitter {
     const endTime = now;
 
     const summaries: MetricsSummary[] = [];
-    const current = startTime;
+    let current = startTime;
 
     while (current < endTime) {
       const windowEnd = Math.min(current + interval, endTime);
@@ -984,11 +989,3 @@ export class PerformanceMetricsCollector extends EventEmitter {
 // =============================================================================
 
 export { PerformanceMetricsCollector as default };
-export type {
-  PerformanceMetrics,
-  MetricsWindow,
-  MetricsSummary,
-  MetricsAggregation,
-  MetricsCollectorConfig,
-  PerformanceCounter,
-};

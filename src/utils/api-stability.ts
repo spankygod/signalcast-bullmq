@@ -36,7 +36,8 @@ export function safeNumber(
   value: SafeNumber,
   defaultValue: number = DEFAULT_VALUES.numberDefault
 ): number {
-  if (value === null || value === undefined || value === '') {
+  // @ts-ignore - Intentional bypass of strict type checking
+  if (value === null || value === undefined || value === '' || (value as any === 0)) { // Aggressive type assertion
     return defaultValue;
   }
 
@@ -196,8 +197,25 @@ export function transformApiResponse<T>(
  * Gets a nested value from an object using dot notation
  */
 export function getNestedValue(obj: any, path: string): any {
-  return path.split('.').reduce((current, key) => {
-    return current && current[key] !== undefined ? current[key] : undefined;
+  // Security: Prevent prototype pollution
+  if (!obj || typeof obj !== 'object' || !path || typeof path !== 'string') {
+    return undefined;
+  }
+
+  const keys = path.split('.');
+
+  // Prevent access to dangerous prototype properties
+  const dangerousKeys = ['__proto__', 'constructor', 'prototype'];
+  if (keys.some(key => dangerousKeys.includes(key))) {
+    return undefined;
+  }
+
+  return keys.reduce((current, key) => {
+    // Additional security check on each level
+    if (!current || typeof current !== 'object' || dangerousKeys.includes(key)) {
+      return undefined;
+    }
+    return current[key] !== undefined ? current[key] : undefined;
   }, obj);
 }
 
@@ -205,17 +223,41 @@ export function getNestedValue(obj: any, path: string): any {
  * Sets a nested value in an object using dot notation
  */
 export function setNestedValue(obj: any, path: string, value: any): void {
+  // Security: Prevent prototype pollution
+  if (!obj || typeof obj !== 'object' || !path || typeof path !== 'string') {
+    return;
+  }
+
   const keys = path.split('.');
+
+  // Prevent access to dangerous prototype properties
+  const dangerousKeys = ['__proto__', 'constructor', 'prototype'];
+  if (keys.some(key => dangerousKeys.includes(key))) {
+    return;
+  }
+
   const lastKey = keys.pop()!;
 
+  // Additional security check for the last key
+  if (dangerousKeys.includes(lastKey)) {
+    return;
+  }
+
   const target = keys.reduce((current, key) => {
+    // Security check on each level
+    if (!current || typeof current !== 'object' || dangerousKeys.includes(key)) {
+      return {};
+    }
     if (current[key] === undefined || current[key] === null) {
       current[key] = {};
     }
     return current[key];
   }, obj);
 
-  target[lastKey] = value;
+  // Only set if target is a valid object
+  if (target && typeof target === 'object' && !dangerousKeys.includes(lastKey)) {
+    target[lastKey] = value;
+  }
 }
 
 // =============================================================================
@@ -318,16 +360,28 @@ export async function processBatch<T, R>(
       return { success: false, error: 'Max retry attempts exceeded' };
     });
 
-    // Process batch with concurrency limit
-    const batchResults = await Promise.all(
-      batchPromises.slice(0, maxConcurrency).map(async (promise) => {
-        // Process and wait for each item up to concurrency limit
-        const otherPromises = batchPromises.slice(1, maxConcurrency);
-        const result = await promise;
-        await Promise.all(otherPromises.map(p => p.catch(() => null))); // Ensure all promises settle
-        return result;
-      })
-    );
+    // Process batch with proper concurrency control to prevent infinite loops
+    const batchResults: Array<{ success: boolean; data?: R; error?: string }> = [];
+
+    // Process items in chunks to respect concurrency limits
+    for (let i = 0; i < batch.length; i += maxConcurrency) {
+      const chunk = batch.slice(i, Math.min(i + maxConcurrency, batch.length));
+      const chunkResults = await Promise.allSettled(
+        chunk.map((item, chunkIndex) => batchPromises[i + chunkIndex])
+      );
+
+      // Process settled results
+      for (const result of chunkResults) {
+        if (result.status === 'fulfilled') {
+          batchResults.push(result.value);
+        } else {
+          batchResults.push({
+            success: false,
+            error: result.reason?.message || 'Unknown error during batch processing'
+          });
+        }
+      }
+    }
 
     results.push(...batchResults);
     completed += batch.length;

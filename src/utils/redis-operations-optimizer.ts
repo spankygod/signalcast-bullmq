@@ -115,9 +115,9 @@ export class RedisOperationsOptimizer {
     return this.addToQueue<'OK' | null>({
       type: 'set',
       key,
-      value,
+      value: value as any,
       args,
-    });
+    }) as Promise<any>;
   }
 
   /**
@@ -127,9 +127,9 @@ export class RedisOperationsOptimizer {
     return this.addToQueue<'OK' | null>({
       type: 'set',
       key,
-      value,
+      value: value as any,
       args: ['EX', seconds],
-    });
+    }) as Promise<any>;
   }
 
   /**
@@ -205,9 +205,9 @@ export class RedisOperationsOptimizer {
     return this.addToQueue<number>({
       type: 'hset',
       key,
-      value,
+      value: value as any,
       args: [field],
-    });
+    }) as Promise<any>;
   }
 
   async hgetall(key: string): Promise<Record<string, string>> {
@@ -524,7 +524,7 @@ export class RedisOperationsOptimizer {
         break;
       case 'set':
         if (operation.args) {
-          pipeline.set(operation.key, operation.value, ...operation.args);
+          pipeline.set(operation.key, operation.value as any, ...operation.args);
         } else {
           pipeline.set(operation.key, operation.value);
         }
@@ -571,7 +571,7 @@ export class RedisOperationsOptimizer {
         return await rawConnection.get(operation.key);
       case 'set':
         if (operation.args) {
-          return await rawConnection.set(operation.key, operation.value, ...operation.args);
+          return await rawConnection.set(operation.key, operation.value as any, ...operation.args);
         } else {
           return await rawConnection.set(operation.key, operation.value);
         }
@@ -706,7 +706,7 @@ export class OptimizedRedisClient {
   }
 
   async set(key: string, value: string, ...args: any[]): Promise<'OK' | null> {
-    return this.optimizer.set(key, value, ...args);
+    return this.optimizer.set(key, value as any, ...args);
   }
 
   async setex(key: string, seconds: number, value: string): Promise<'OK' | null> {

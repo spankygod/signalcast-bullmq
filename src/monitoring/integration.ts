@@ -35,7 +35,7 @@ export class MonitoringIntegration {
     });
 
     this.healthService = new HealthCheckService(
-      app,
+      app as any, // Cast to Express type
       this.monitoringService.getSystemMonitor(),
       this.monitoringService.getMetricsCollector(),
       { enableHealthEndpoints: true }
@@ -112,7 +112,7 @@ export class MonitoringIntegration {
       (this.monitoringService as any).database.query = async (...args: any[]) => {
         const startTime = Date.now();
         try {
-          const result = await originalQuery.apply(this.monitoringService.database, args);
+          const result = await originalQuery.apply((this.monitoringService as any).database, args);
           const duration = Date.now() - startTime;
 
           metricsCollector!.recordDatabaseOperation(
@@ -251,7 +251,7 @@ export class MonitoringIntegration {
       });
 
       originalWarn.apply(console, args);
-    });
+    };
   }
 
   /**
@@ -390,7 +390,7 @@ export class MonitoringIntegration {
     });
 
     // WebSocket endpoint for real-time updates (would require socket.io or similar)
-    this.app.ws('/monitoring/realtime', (ws: any) => {
+    (this.app as any).ws('/monitoring/realtime', (ws: any) => {
       console.log('WebSocket client connected to monitoring');
 
       // Send initial data

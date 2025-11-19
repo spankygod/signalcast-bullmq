@@ -316,7 +316,8 @@ export class AtomicStateManager {
         newState.checksum
       );
 
-      if (result === 'OK') {
+      // Handle both string 'OK' and array ['OK'] return values from Redis eval
+      if (result === 'OK' || (Array.isArray(result) && result[0] === 'OK')) {
         return { success: true, state: newState };
       }
 

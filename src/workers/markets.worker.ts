@@ -3,8 +3,8 @@
  * Production-ready worker with proper error handling, monitoring, and graceful shutdown
  */
 
-import { Worker, Job, JobType } from 'bullmq';
-import { queueManager, createWorker, getDefaultBullMQConfig } from '../config/bullmq';
+import { Worker, Job, JobType, KeepJobs } from 'bullmq';
+import { queueManager, createWorker, getDefaultBullMQConfig, getBullMQConnection } from '../config/bullmq';
 import { marketsJobProcessor } from '../jobs/markets.job';
 import { ProcessMarketData, JobResult } from '../types';
 import { logger, createComponentLogger } from '../utils/logger';
@@ -156,20 +156,22 @@ export class MarketsWorker {
    */
   private createWorker(): Worker<ProcessMarketData> {
     const bullMQConfig = getDefaultBullMQConfig();
-    const redisConnection = queueManager.getBullMQConnection();
+    const redisConnection = getBullMQConnection();
 
     return new Worker(
       'process-market',
       this.jobProcessor.bind(this),
       {
-        connection: redisConnection,
+        connection: redisConnection as any,
         concurrency: this.currentConcurrencyLimit,
         stalledInterval: this.config.stalledInterval,
         maxStalledCount: this.config.maxStalledCount,
-        retryProcessDelay: this.config.retryDelay,
-        enableLongPolling: this.config.enableLongPolling,
-        removeOnComplete: bullMQConfig.defaultJobOptions.removeOnComplete,
-        removeOnFail: bullMQConfig.defaultJobOptions.removeOnFail,
+                        removeOnComplete: typeof bullMQConfig.defaultJobOptions.removeOnComplete === 'number'
+          ? { count: bullMQConfig.defaultJobOptions.removeOnComplete }
+          : bullMQConfig.defaultJobOptions.removeOnComplete,
+        removeOnFail: typeof bullMQConfig.defaultJobOptions.removeOnFail === 'number'
+          ? { count: bullMQConfig.defaultJobOptions.removeOnFail }
+          : bullMQConfig.defaultJobOptions.removeOnFail,
       }
     );
   }
@@ -348,26 +350,24 @@ export class MarketsWorker {
       });
     });
 
-    this.worker.on('completed', (job, result) => {
+    this.worker.on('completed', (job) => {
       this.logger.debug('Market job completed', {
         context: {
           jobId: job.id,
           marketId: job.data.market?.id,
           eventId: job.data.eventId,
-          success: result.success,
-          processed: result.processed,
         },
       });
     });
 
     this.worker.on('failed', (job, error) => {
-      this.logger.warn('Market job failed', error instanceof Error ? error : new Error(String(error)), {
+      this.logger.warn('Market job failed', {
         context: {
           jobId: job?.id,
           marketId: job?.data?.market?.id,
           eventId: job?.data?.eventId,
-          attemptsMade: job?.attemptsMade,
           failedReason: error.message,
+          attemptsMade: job?.attemptsMade,
         },
       });
     });
@@ -375,10 +375,10 @@ export class MarketsWorker {
     this.worker.on('stalled', (job) => {
       this.logger.warn('Market job stalled', {
         context: {
-          jobId: job.id,
-          marketId: job.data.market?.id,
-          eventId: job.data.eventId,
-          attemptsMade: job.attemptsMade,
+          jobId: (job as any)?.id,
+          marketId: (job as any)?.data?.market?.id,
+          eventId: (job as any)?.data?.eventId,
+          attemptsMade: (job as any)?.attemptsMade,
         },
       });
     });
@@ -777,16 +777,16 @@ export class MarketsWorker {
         return { waitingJobs: 0, activeJobs: 0, failedJobs: 0 };
       }
 
-      const [waiting, active, failed] = await Promise.all([
-        queue.getWaiting(),
-        queue.getActive(),
-        queue.getFailed(),
-      ]);
+      // Use BullMQ v5 API - getJobCounts() returns all counts in one call
+      const counts = await queue.getJobCounts();
+      const waiting = counts.waiting || 0;
+      const active = counts.active || 0;
+      const failed = counts.failed || 0;
 
       return {
-        waitingJobs: waiting.length,
-        activeJobs: active.length,
-        failedJobs: failed.length,
+        waitingJobs: waiting,
+        activeJobs: active,
+        failedJobs: failed,
       };
     } catch (error) {
       this.logger.warn('Failed to get queue metrics', error instanceof Error ? error : new Error(String(error)));

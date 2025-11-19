@@ -265,7 +265,7 @@ export class AlertManager extends EventEmitter {
           component: 'redis',
           metric: 'connected',
           operator: 'eq',
-          value: false,
+          value: 0, // false -> 0 to match string | number type
         },
         severity: 'critical',
         channels: this.config.defaultChannels,
@@ -294,7 +294,7 @@ export class AlertManager extends EventEmitter {
           component: 'database',
           metric: 'connected',
           operator: 'eq',
-          value: false,
+          value: 0, // false -> 0 to match string | number type
         },
         severity: 'critical',
         channels: this.config.defaultChannels,
@@ -629,7 +629,7 @@ export class AlertManager extends EventEmitter {
         this.logger.error('Failed to send alert to channel', {
           channelId,
           alertId: alert.id,
-          error: (error as Error).message,
+          error: error instanceof Error ? error : new Error(String(error)),
         });
       }
     }
@@ -770,7 +770,7 @@ export class AlertManager extends EventEmitter {
     } catch (error) {
       this.logger.error('Custom alert handler failed', {
         channelId: channel.id,
-        error: (error as Error).message,
+        error: error instanceof Error ? error : new Error(String(error)),
       });
     }
   }
@@ -1103,7 +1103,7 @@ export class AlertManager extends EventEmitter {
    */
   private startAlertCleanup(): void {
     this.alertCleanupInterval = setInterval(() => {
-      this.cleanupOldAlertsContexts();
+      this.cleanupOldAlertContexts(); // Fixed method name
       this.cleanupRateLimitTracker();
     }, 3600000); // Run every hour
   }
@@ -1175,13 +1175,3 @@ export class AlertManager extends EventEmitter {
 // =============================================================================
 
 export { AlertManager as default };
-export type {
-  AlertChannel,
-  AlertChannelConfig,
-  AlertRule,
-  AlertCondition,
-  EscalationRule,
-  AlertContext,
-  AlertSummary,
-  AlertManagerConfig,
-};

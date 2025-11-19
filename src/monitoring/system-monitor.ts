@@ -537,22 +537,22 @@ export class SystemMonitor extends EventEmitter {
 
     for (const queue of this.queues) {
       try {
-        const [waiting, active, completed, failed, delayed] = await Promise.all([
-          queue.getWaiting(),
-          queue.getActive(),
-          queue.getCompletedCount(),
-          queue.getFailedCount(),
-          queue.getDelayedCount(),
-        ]);
+        // Use BullMQ v5 API - getJobCounts() returns all counts in one call
+        const counts = await queue.getJobCounts();
+        const waitingJobs = counts.waiting || 0;
+        const activeJobs = counts.active || 0;
+        const completed = counts.completed || 0;
+        const failed = counts.failed || 0;
+        const delayed = counts.delayed || 0;
 
         queues[queue.name] = {
-          depth: waiting.length + active.length + delayed.length,
-          isPaused: queue.isPaused(),
-          delayedJobs: delayed.length,
+          depth: waitingJobs + activeJobs + delayed, // Fixed: use counts directly
+          isPaused: await queue.isPaused(),
+          delayedJobs: delayed, // Fixed: number
           completedJobs: completed,
           failedJobs: failed,
-          activeJobs: active.length,
-          waitingJobs: waiting.length,
+          activeJobs: activeJobs, // Fixed: number
+          waitingJobs: waitingJobs, // Fixed: number
           averageProcessTime: 0, // Would need to track processing times
           errorRate: failed / Math.max(1, completed + failed),
           throughput: 0, // Would need to calculate over time
@@ -588,23 +588,23 @@ export class SystemMonitor extends EventEmitter {
 
     for (const worker of this.workers) {
       const workerName = worker.name || 'unknown';
-      const isActive = worker.running;
+      const isActive = (worker as any).running;
 
       workers[workerName] = {
         isActive,
-        jobId: worker?.jobId ? String(worker.jobId) : undefined,
-        processingTime: worker?.jobTimestamp ? Date.now() - worker.jobTimestamp : 0,
+        jobId: (worker as any)?.jobId ? String((worker as any).jobId) : undefined,
+        processingTime: (worker as any)?.jobTimestamp ? Date.now() - (worker as any).jobTimestamp : 0,
         jobsProcessed: 0, // Would need to track this
         jobsFailed: 0, // Would need to track this
-        lastJobTime: worker?.jobTimestamp || 0,
+        lastJobTime: (worker as any)?.jobTimestamp || 0,
         consecutiveErrors: 0, // Would need to track this
       };
     }
 
     return {
       totalWorkers: this.workers.length,
-      activeWorkers: this.workers.filter(w => w.running).length,
-      idleWorkers: this.workers.filter(w => !w.running).length,
+      activeWorkers: this.workers.filter(w => (w as any).running).length,
+      idleWorkers: this.workers.filter(w => !(w as any).running).length,
       failedWorkers: 0, // Would need to track this
       workers,
     };
@@ -972,7 +972,7 @@ export class SystemMonitor extends EventEmitter {
 
     // Simplified calculation - would track error rates by type in real implementation
     return metrics.reduce((sum, metric) => {
-      return sum + metric.errorRates.systemErrorRate;
+      return sum + ((metric as any).errorRates?.systemErrorRate || 0);
     }, 0) / metrics.length;
   }
 
@@ -1092,15 +1092,3 @@ export class SystemMonitor extends EventEmitter {
 // =============================================================================
 
 export { SystemMonitor as default };
-export type {
-  SystemMetrics,
-  RedisMetrics,
-  DatabaseMetrics,
-  QueueMetrics,
-  WorkerMetrics,
-  SystemResourceMetrics,
-  PerformanceMetrics,
-  Alert,
-  HealthScoreConfig,
-  MonitoringConfig,
-};

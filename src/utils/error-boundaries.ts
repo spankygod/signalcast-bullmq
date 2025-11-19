@@ -381,8 +381,8 @@ export class ErrorBoundary extends EventEmitter {
         const result = fn(...args);
 
         // Handle if function returns a promise
-        if (result && typeof result.then === 'function') {
-          this.wrapAsync(() => result, options).catch(error => {
+        if (result != null && typeof result === 'object' && typeof (result as any).then === 'function') {
+          this.wrapAsync(() => result as any, options).catch(error => {
             // Error is already handled by wrapAsync
             this.logger.debug('Callback promise error handled by boundary', {
               context: { operation: options.name, error: error.message },
@@ -813,7 +813,7 @@ export function withErrorBoundary(options: AsyncOperationOptions) {
         {
           ...options,
           component: options.component || target.constructor.name,
-          operation: options.name || propertyName,
+          name: options.name || propertyName, // Correct operation name
           context: {
             ...options.context,
             className: target.constructor.name,

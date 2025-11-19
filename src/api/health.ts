@@ -650,25 +650,29 @@ export class HealthCheckService {
   private async performReadinessCheck(): Promise<ReadinessResponse> {
     const checks: ReadinessResponse['checks'] = [];
 
+    // Helper to convert health check status to readiness status
+    const convertToReadinessStatus = (status: 'pass' | 'fail' | 'warn'): 'pass' | 'fail' =>
+      status === 'warn' ? 'fail' : status;
+
     // Critical checks that must pass for readiness
     const redisCheck = await this.checkRedis();
     checks.push({
       name: 'redis',
-      status: redisCheck.status,
+      status: convertToReadinessStatus(redisCheck.status),
       message: redisCheck.message,
     });
 
     const databaseCheck = await this.checkDatabase();
     checks.push({
       name: 'database',
-      status: databaseCheck.status,
+      status: convertToReadinessStatus(databaseCheck.status),
       message: databaseCheck.message,
     });
 
     const queueCheck = await this.checkQueues();
     checks.push({
       name: 'queues',
-      status: queueCheck.status,
+      status: convertToReadinessStatus(queueCheck.status),
       message: queueCheck.message,
     });
 
@@ -1378,11 +1382,3 @@ export class HealthCheckService {
 // =============================================================================
 
 export { HealthCheckService as default };
-export type {
-  HealthCheckResponse,
-  ReadinessResponse,
-  LivenessResponse,
-  HealthCheckConfig,
-  HealthCheckFunction,
-  HealthCheckResult,
-};

@@ -5,7 +5,7 @@
 
 import Redis from 'ioredis';
 import { logger } from './logger';
-import { redisUtils, PooledRedisClient } from '../config/redis';
+import { redisUtils, PooledRedisClient, redisManager } from '../config/redis';
 import { IngestionError } from '../types';
 import { RedisCleanupManager } from './redis-cleanup';
 
@@ -594,7 +594,7 @@ export class IdempotencyManager {
               } catch (parseError) {
                 // Skip invalid records silently
                 logger.debug('Failed to parse record during stats', {
-                  error: parseError instanceof Error ? parseError.message : 'Unknown error'
+                  error: parseError instanceof Error ? parseError : new Error(String(parseError))
                 });
               }
             }

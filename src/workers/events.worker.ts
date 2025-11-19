@@ -3,8 +3,8 @@
  * Production-ready worker with proper error handling, monitoring, and graceful shutdown
  */
 
-import { Worker, Job, JobType } from 'bullmq';
-import { queueManager, createWorker, getDefaultBullMQConfig } from '../config/bullmq';
+import { Worker, Job, JobType, KeepJobs } from 'bullmq';
+import { queueManager, createWorker, getDefaultBullMQConfig, getBullMQConnection } from '../config/bullmq';
 import { eventsJobProcessor } from '../jobs/events.job';
 import { ProcessEventData, JobResult } from '../types';
 import { logger, createComponentLogger } from '../utils/logger';
@@ -94,7 +94,20 @@ export class EventsWorker {
 
   constructor(config: EventsWorkerConfig = {}) {
     // Initialize adaptive stall detection
-    const adaptiveConfig = config.adaptiveStallDetection || {};
+    const adaptiveConfig = config.adaptiveStallDetection || {
+      enabled: false,
+      baseInterval: 30000,
+      maxInterval: 300000,
+      minInterval: 10000,
+      adjustmentFactor: 1.5,
+      complexityThresholds: {
+        simple: 5000,
+        medium: 30000,
+        complex: 120000,
+      },
+      monitoringWindow: 50,
+      failureThreshold: 10,
+    };
     this.currentStallInterval = config.stalledInterval || 30000;
     this.jobComplexityHistory = [];
 
@@ -158,20 +171,22 @@ export class EventsWorker {
    */
   private createWorker(): Worker<ProcessEventData> {
     const bullMQConfig = getDefaultBullMQConfig();
-    const redisConnection = queueManager.getBullMQConnection();
+    const redisConnection = getBullMQConnection();
 
     return new Worker(
       'process-event',
       this.jobProcessor.bind(this),
       {
-        connection: redisConnection,
+        connection: redisConnection as any,
         concurrency: this.config.concurrency,
         stalledInterval: this.config.stalledInterval,
         maxStalledCount: this.config.maxStalledCount,
-        retryProcessDelay: this.config.retryDelay,
-        enableLongPolling: this.config.enableLongPolling,
-        removeOnComplete: bullMQConfig.defaultJobOptions.removeOnComplete,
-        removeOnFail: bullMQConfig.defaultJobOptions.removeOnFail,
+                        removeOnComplete: typeof bullMQConfig.defaultJobOptions.removeOnComplete === 'number'
+          ? { count: bullMQConfig.defaultJobOptions.removeOnComplete }
+          : bullMQConfig.defaultJobOptions.removeOnComplete,
+        removeOnFail: typeof bullMQConfig.defaultJobOptions.removeOnFail === 'number'
+          ? { count: bullMQConfig.defaultJobOptions.removeOnFail }
+          : bullMQConfig.defaultJobOptions.removeOnFail,
       }
     );
   }
@@ -318,19 +333,17 @@ export class EventsWorker {
       });
     });
 
-    this.worker.on('completed', (job, result) => {
+    this.worker.on('completed', (job) => {
       this.logger.debug('Event job completed', {
         context: {
           jobId: job.id,
           eventId: job.data.event?.id,
-          success: result.success,
-          processed: result.processed,
         },
       });
     });
 
     this.worker.on('failed', (job, error) => {
-      this.logger.warn('Event job failed', error instanceof Error ? error : new Error(String(error)), {
+      this.logger.warn('Event job failed', {
         context: {
           jobId: job?.id,
           eventId: job?.data?.event?.id,
@@ -343,9 +356,9 @@ export class EventsWorker {
     this.worker.on('stalled', (job) => {
       this.logger.warn('Event job stalled', {
         context: {
-          jobId: job.id,
-          eventId: job.data.event?.id,
-          attemptsMade: job.attemptsMade,
+          jobId: (job as any)?.id,
+          eventId: (job as any)?.data?.event?.id,
+          attemptsMade: (job as any)?.attemptsMade,
         },
       });
     });
@@ -615,16 +628,15 @@ export class EventsWorker {
    */
   private determineJobComplexity(data: ProcessEventData): 'simple' | 'medium' | 'complex' {
     // Count number of events, markets, and other complexity factors
-    const eventCount = Array.isArray(data.events) ? data.events.length : 1;
-    const hasComplexData = data.events?.some(event =>
-      event.markets && Array.isArray(event.markets) && event.markets.length > 10
-    );
+    const eventCount = 1; // Single event
+    const markets = (data.event as any)?.markets;
+    const hasComplexData = markets && Array.isArray(markets) && markets.length > 10;
 
     if (eventCount > 100 || hasComplexData) {
       return 'complex';
-    } else if (eventCount > 10 || (data.events?.some(event =>
-      event.markets && Array.isArray(event.markets) && event.markets.length > 5
-    ))) {
+    } else if (eventCount > 10 || (markets &&
+      Array.isArray(markets) && markets.length > 5
+    )) {
       return 'medium';
     }
 

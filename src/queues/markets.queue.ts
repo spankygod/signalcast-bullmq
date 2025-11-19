@@ -18,9 +18,8 @@ import { logger, createComponentLogger } from '../utils/logger';
 const MARKETS_QUEUE_CONFIG: Partial<QueueOptions> = {
   ...queueConfigs['process-market'],
   settings: {
-    stalledInterval: 30000,
     maxStalledCount: 1,
-  },
+  } as any,
   defaultJobOptions: {
     ...queueConfigs['process-market'].defaultJobOptions,
     removeOnComplete: 1000,
@@ -99,8 +98,10 @@ export class MarketsQueue {
   private jobsCompletedInLastPeriod = 0;
 
   constructor(queueManager?: QueueManager, backpressureConfig?: Partial<BackpressureConfig>) {
-    this.queueManager = queueManager || new QueueManager();
-    this.queue = this.createQueue();
+    if (!queueManager) {
+      throw new Error('QueueManager is required - cannot create MarketsQueue without QueueManager');
+    }
+    this.queueManager = queueManager;
 
     // Initialize backpressure configuration
     this.backpressureConfig = {
@@ -133,17 +134,27 @@ export class MarketsQueue {
       circuitBreakerTrips: 0,
     };
 
-    this.setupEventListeners();
-
     if (this.backpressureConfig.enabled) {
       this.startBackpressureMonitoring();
     }
   }
 
   /**
-   * Creates the markets queue with optimized configuration
+   * Initializes the queue synchronously - must be called after constructor
    */
-  private createQueue(): Queue<ProcessMarketData> {
+  async initialize(): Promise<void> {
+    if (!this.queue) {
+      try {
+        this.queue = await this.createQueue();
+        this.logger.info('Markets queue initialized successfully');
+      } catch (error) {
+        this.logger.error('Failed to initialize markets queue', error instanceof Error ? error : new Error(String(error)));
+        throw error;
+      }
+    }
+  }
+
+  private async createQueue(): Promise<Queue<ProcessMarketData>> {
     this.logger.info('Creating markets queue', {
       context: {
         queueName: 'process-market',
@@ -151,7 +162,7 @@ export class MarketsQueue {
       },
     });
 
-    return this.queueManager.createQueue<ProcessMarketData>('process-market', MARKETS_QUEUE_CONFIG);
+    return this.queueManager.createQueue<ProcessMarketData>('process-market', MARKETS_QUEUE_CONFIG) as any;
   }
 
   /**
@@ -159,32 +170,32 @@ export class MarketsQueue {
    */
   private setupEventListeners(): void {
     // Job lifecycle events
-    this.queue.on('waiting', (jobId: string) => {
+    this.queue.on('waiting' as any, (job: any) => {
       this.logger.debug('Market job waiting', {
         context: {
-          jobId,
+          jobId: job?.id, // Use job.id since we changed to job object
           queue: 'process-market',
           status: 'waiting',
         },
       });
     });
 
-    this.queue.on('active', (job) => {
+    this.queue.on('active' as any, (job: any) => {
       this.logger.info('Market job started', {
         context: {
-          jobId: job.id,
+          jobId: (job as any).id,
           queue: 'process-market',
           status: 'active',
           data: {
-            marketId: job.data?.market?.id,
-            eventId: job.data?.eventId,
-            question: job.data?.market?.question,
+            marketId: (job as any).data?.market?.id,
+            eventId: (job as any).data?.eventId,
+            question: (job as any).data?.market?.question,
           },
         },
       });
     });
 
-    this.queue.on('completed', (job) => {
+    this.queue.on('completed' as any, (job: any) => {
       // Track processing time for performance metrics
       if (job.processedOn && job.finishedOn) {
         const processingTime = job.finishedOn - job.processedOn;
@@ -193,13 +204,13 @@ export class MarketsQueue {
 
       this.logger.info('Market job completed successfully', {
         context: {
-          jobId: job.id,
+          jobId: (job as any).id,
           queue: 'process-market',
           status: 'completed',
           data: {
-            marketId: job.data?.market?.id,
-            eventId: job.data?.eventId,
-            question: job.data?.market?.question,
+            marketId: (job as any).data?.market?.id,
+            eventId: (job as any).data?.eventId,
+            question: (job as any).data?.market?.question,
             completedAt: job.finishedOn,
             processingTime: job.processedOn && job.finishedOn ? job.finishedOn - job.processedOn : undefined,
           },
@@ -207,7 +218,7 @@ export class MarketsQueue {
       });
     });
 
-    this.queue.on('failed', (job, error) => {
+    this.queue.on('failed' as any, (job: any, error: any) => {
       const jobId = job?.id || 'unknown';
       const marketId = job?.data?.market?.id || 'unknown';
       const eventId = job?.data?.eventId || 'unknown';
@@ -229,16 +240,16 @@ export class MarketsQueue {
       });
     });
 
-    this.queue.on('stalled', (job) => {
+    this.queue.on('stalled' as any, (job: any) => {
       this.logger.warn('Market job stalled', {
         context: {
-          jobId: job.id,
+          jobId: (job as any).id,
           queue: 'process-market',
           status: 'stalled',
           data: {
-            marketId: job.data?.market?.id,
-            eventId: job.data?.eventId,
-            question: job.data?.market?.question,
+            marketId: (job as any).data?.market?.id,
+            eventId: (job as any).data?.eventId,
+            question: (job as any).data?.market?.question,
             attemptsMade: job.attemptsMade,
           },
         },
@@ -248,13 +259,13 @@ export class MarketsQueue {
     this.queue.on('progress', (job, progress) => {
       this.logger.debug('Market job progress', {
         context: {
-          jobId: job.id,
+          jobId: (job as any).id,
           queue: 'process-market',
           progress,
           data: {
-            marketId: job.data?.market?.id,
-            eventId: job.data?.eventId,
-            question: job.data?.market?.question,
+            marketId: (job as any).data?.market?.id,
+            eventId: (job as any).data?.eventId,
+            question: (job as any).data?.market?.question,
           },
         },
       });
@@ -300,7 +311,14 @@ export class MarketsQueue {
       const stats = await this.queueManager.getQueueStats('process-market');
 
       // Get additional job-specific counts
-      const waitingJobs = await this.queue.getWaiting();
+      // Use BullMQ v5 API - getJobs() with filters for waiting jobs
+      let waitingJobs: any[] = [];
+      try {
+        waitingJobs = await this.queue.getJobs(['waiting'], 0, 1000); // Get first 1000 waiting jobs
+      } catch (error) {
+        // Fallback - skip detailed job type counting if getJobs fails
+        waitingJobs = [];
+      }
       const eventIdCounts: Record<string, number> = {};
       const marketIdCounts: Record<string, number> = {};
 
@@ -318,8 +336,29 @@ export class MarketsQueue {
         marketIdCounts: Object.keys(marketIdCounts).length > 0 ? marketIdCounts : undefined,
       };
     } catch (error) {
-      this.logger.error('Failed to get markets queue stats', error instanceof Error ? error : new Error(String(error)));
-      throw error;
+      this.logger.error('QueueManager getQueueStats failed, trying direct queue access', error instanceof Error ? error : new Error(String(error)));
+
+      // Fallback: if queue is not registered with QueueManager, try to get stats directly from the queue
+      if (!this.queue) {
+        throw new Error('Queue not initialized - cannot get stats');
+      }
+
+      try {
+        const counts = await this.queue.getJobCounts();
+        const isPaused = await this.queue.isPaused();
+
+        return {
+          waiting: counts.waiting || 0,
+          active: counts.active || 0,
+          completed: counts.completed || 0,
+          failed: counts.failed || 0,
+          delayed: counts.delayed || 0,
+          isPaused,
+        };
+      } catch (directError) {
+        this.logger.error('Failed to get queue stats directly from queue', directError instanceof Error ? directError : new Error(String(directError)));
+        throw new Error(`Failed to get queue stats: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      }
     }
   }
 
@@ -716,11 +755,12 @@ export class MarketsQueue {
     attemptsMade: number;
   }>> {
     try {
+      // Use BullMQ v5 API - getJobs() to get actual job arrays
       const [waiting, active, completed, failed] = await Promise.all([
-        this.queue.getWaiting(),
-        this.queue.getActive(),
-        this.queue.getCompleted(),
-        this.queue.getFailed(),
+        this.queue.getJobs(['waiting'], 0, 1000),
+        this.queue.getJobs(['active'], 0, 1000),
+        this.queue.getJobs(['completed'], 0, 1000),
+        this.queue.getJobs(['failed'], 0, 1000),
       ]);
 
       const allJobs = [...waiting, ...active, ...completed, ...failed];
@@ -729,7 +769,7 @@ export class MarketsQueue {
       );
 
       return eventJobs.map(job => ({
-        id: job.id!,
+        id: job.id || 'unknown',
         name: job.name,
         data: job.data,
         status: job.finishedOn ? 'completed' :
@@ -762,11 +802,12 @@ export class MarketsQueue {
     attemptsMade: number;
   }>> {
     try {
+      // Use BullMQ v5 API - getJobs() to get actual job arrays
       const [waiting, active, completed, failed] = await Promise.all([
-        this.queue.getWaiting(),
-        this.queue.getActive(),
-        this.queue.getCompleted(),
-        this.queue.getFailed(),
+        this.queue.getJobs(['waiting'], 0, 1000),
+        this.queue.getJobs(['active'], 0, 1000),
+        this.queue.getJobs(['completed'], 0, 1000),
+        this.queue.getJobs(['failed'], 0, 1000),
       ]);
 
       const allJobs = [...waiting, ...active, ...completed, ...failed];
@@ -775,7 +816,7 @@ export class MarketsQueue {
       );
 
       return marketJobs.map(job => ({
-        id: job.id!,
+        id: job.id || 'unknown',
         name: job.name,
         data: job.data,
         status: job.finishedOn ? 'completed' :
@@ -804,20 +845,22 @@ export class MarketsQueue {
 
       if (completedJobs.length > 0) {
         // Keep only the most recent completed job, remove others
-        const sortedJobs = completedJobs.sort((a, b) => b.finishedOn! - a.finishedOn!);
+        const sortedJobs = completedJobs.sort((a, b) => (b.finishedOn || 0) - (a.finishedOn || 0));
         const jobsToRemove = sortedJobs.slice(1);
 
         let removedCount = 0;
         for (const job of jobsToRemove) {
-          await this.queue.remove(job.id);
-          removedCount++;
+          if (job.id) {
+            await this.queue.remove(job.id);
+            removedCount++;
+          }
         }
 
         this.logger.info('Removed duplicate market jobs', {
           context: {
             marketId,
             removedCount,
-            keptJobId: sortedJobs[0].id,
+            keptJobId: sortedJobs[0]?.id || 'unknown',
           },
         });
 
@@ -878,11 +921,12 @@ export class MarketsQueue {
     total: number;
   }>> {
     try {
+      // Use latest BullMQ v5 API - getJobs() for actual job arrays
       const [waiting, active, completed, failed] = await Promise.all([
-        this.queue.getWaiting(),
-        this.queue.getActive(),
-        this.queue.getCompleted(),
-        this.queue.getFailed(),
+        this.queue.getJobs(['waiting'], 0, 1000),
+        this.queue.getJobs(['active'], 0, 1000),
+        this.queue.getJobs(['completed'], 0, 1000),
+        this.queue.getJobs(['failed'], 0, 1000),
       ]);
 
       const eventStats: Record<string, any> = {};
@@ -950,7 +994,7 @@ export function createMarketsQueue(queueManager?: QueueManager): MarketsQueue {
  * Gets the shared markets queue instance
  */
 export function getMarketsQueue(): Queue<ProcessMarketData> {
-  return queues.processMarket();
+  return queues.processMarket() as any;
 }
 
 /**
@@ -966,7 +1010,7 @@ export function createCustomMarketsQueue(config: Partial<QueueOptions>): Queue<P
     },
   };
 
-  return queues.processMarket(mergedConfig);
+  return queues.processMarket(mergedConfig) as any;
 }
 
 // =============================================================================

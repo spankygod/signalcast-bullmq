@@ -1,6 +1,6 @@
 import { Queue } from "bullmq";
-import { redis } from "../redis/connection";
+import { getRedisConnection } from "../redis/connection";
 
 export const eventQueue = new Queue("signalcast_event", {
-  connection: redis,
+  connection: getRedisConnection() as any,
 });

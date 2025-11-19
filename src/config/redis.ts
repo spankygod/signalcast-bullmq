@@ -6,6 +6,7 @@
 import Redis from 'ioredis';
 import { createRedisConfig } from './env';
 import { RedisConfig } from '../types';
+import { logger } from '../utils/logger';
 
 // Connection pool configuration
 interface PoolConfig {
@@ -183,12 +184,11 @@ class RedisConnectionPool {
         },
 
         // Pool settings
-        enableOfflineQueue: false,
+        enableOfflineQueue: true,
         enableAutoPipelining: true,
-        maxRetriesPerRequest: 3,
 
-        // Health check
-        healthCheckInterval: 30000,
+        // Health check (replaced healthCheckInterval in newer ioredis versions)
+        // Note: ioredis handles connection health automatically
 
         // Error handling
         showFriendlyErrorStack: process.env.NODE_ENV === 'development',
@@ -335,11 +335,11 @@ export function createRedisClient(config?: Partial<RedisConfig>): Redis {
     },
 
     // Pool settings
-    enableOfflineQueue: false,
+    enableOfflineQueue: true,
     enableAutoPipelining: true,
 
-    // Health check
-    healthCheckInterval: 30000,
+    // Health check (removed healthCheckInterval as it's not supported in ioredis v5)
+    // ioredis handles connection health automatically
 
     // Error handling
     showFriendlyErrorStack: process.env.NODE_ENV === 'development',
@@ -404,7 +404,7 @@ class PooledRedisClient {
    */
   async executeCommand<T = any>(command: string, ...args: any[]): Promise<T> {
     const connection = await this.getConnection();
-    return connection.call(command, ...args);
+    return connection.call(command, ...args) as Promise<T>;
   }
 
   // Proxy Redis methods for common operations
@@ -425,7 +425,7 @@ class PooledRedisClient {
 
   async del(key: string | string[]): Promise<number> {
     const connection = await this.getConnection();
-    return connection.del(key);
+    return connection.del(...(Array.isArray(key) ? key : [key]));
   }
 
   async exists(key: string): Promise<number> {
@@ -556,7 +556,7 @@ class PooledRedisClient {
       args.push('COUNT', count);
     }
 
-    return connection.scan(...args);
+    return connection.scan(args[0], ...args.slice(1));
   }
 
   /**
@@ -920,10 +920,12 @@ export class RedisHealthMonitor {
 
       const healthDetails = {
         healthy,
-        latency,
-        connectionStatus,
-        pingResults,
-        detailedStats,
+        details: {
+          latency,
+          connectionStatus,
+          pingResults,
+          detailedStats,
+        },
         timestamp: new Date(),
       };
 
@@ -954,8 +956,10 @@ export class RedisHealthMonitor {
 
       const healthDetails = {
         healthy: false,
-        error: this.healthStats.lastError,
-        latency: Date.now() - startTime,
+        details: {
+          error: this.healthStats.lastError,
+          latency: Date.now() - startTime,
+        },
         timestamp: new Date(),
       };
 

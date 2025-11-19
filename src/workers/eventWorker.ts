@@ -7,7 +7,7 @@ export const eventWorker = new Worker(
     console.log("processing job:", job.data);
   },
   {
-    connection: redis,
+    connection: redis as any,
     concurrency: 5,
   }
 );

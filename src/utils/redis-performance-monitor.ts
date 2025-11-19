@@ -122,7 +122,7 @@ export class RedisPerformanceMonitor {
       },
     };
 
-    this.thresholds = this.options.thresholds;
+    this.thresholds = this.options.thresholds as Required<PerformanceThresholds>;
     this.metrics = this.initializeMetrics();
 
     if (this.options.enabled) {
@@ -581,7 +581,7 @@ export class RedisPerformanceMonitor {
         threshold: this.thresholds.criticalLatencyMs,
       });
     } else if (latencyMs > this.thresholds.warningLatencyMs) {
-      logger.warn('Warning latency detected for Redis operation', null, {
+      logger.warn('Warning latency detected for Redis operation', {
         command,
         latencyMs,
         threshold: this.thresholds.warningLatencyMs,

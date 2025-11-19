@@ -1,0 +1,20 @@
+# Ubuntu Deployment Fix Commands
+# Run these commands in your Ubuntu environment (/root/signalcast-bullmq)
+
+# 1. Navigate to your project directory
+cd /root/signalcast-bullmq
+
+# 2. Remove the database service files that reference non-existent tables
+rm -f src/services/database/outcomes.ts
+rm -f src/services/database/semantic-groups.ts
+
+# 3. Verify the files were removed
+ls -la src/services/database/
+
+# 4. Now run the build - should work with zero errors
+pnpm run build
+
+# Expected output:
+# > signalcast-bullmq@1.0.0 build /root/signalcast-bullmq
+# > tsc
+# (no errors, clean build)

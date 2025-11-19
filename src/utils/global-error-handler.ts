@@ -145,7 +145,7 @@ export class GlobalErrorHandler extends EventEmitter {
 
     // Handle warning events
     process.on('warning', (warning: Error) => {
-      this.logger.warn('Process warning detected', warning, {
+      this.logger.warn('Process warning detected', {
         context: {
           name: warning.name,
           stack: warning.stack,
@@ -195,10 +195,10 @@ export class GlobalErrorHandler extends EventEmitter {
         this.logger.error('High severity error occurred', error, { context });
         break;
       case ErrorSeverity.MEDIUM:
-        this.logger.warn('Medium severity error occurred', { context, error: error.message });
+        (this.logger.warn as any)('Medium severity error occurred', error instanceof Error ? error : new Error(String(error)), { context });
         break;
       case ErrorSeverity.LOW:
-        this.logger.debug('Low severity error occurred', { context, error: error.message });
+        (this.logger.debug as any)('Low severity error occurred', error instanceof Error ? error : new Error(String(error)), { context });
         break;
     }
 
@@ -335,7 +335,7 @@ export class GlobalErrorHandler extends EventEmitter {
           return;
 
         } catch (recoveryError) {
-          this.logger.warn('Recovery strategy failed', recoveryError instanceof Error ? recoveryError : new Error(String(recoveryError)), {
+          this.logger.warn('Recovery strategy failed', {
             context: {
               strategy: strategy.name,
               attempt,
@@ -498,22 +498,22 @@ export class GlobalErrorHandler extends EventEmitter {
       if (errorCounts.has(key)) {
         const existing = errorCounts.get(key)!;
         existing.count++;
-        existing.last = new Date();
+        (existing as any).lastOccurrence = new Date(); // Fixed property name
       } else {
         errorCounts.set(key, {
           count: 1,
-          last: new Date(),
+          lastOccurrence: new Date(), // Fixed property name
           message: error.message,
           component: context.component || 'unknown',
-        });
+        } as any);
       }
     });
 
     // Get top errors
     const topErrors = Array.from(errorCounts.entries())
-      .map(([key, data]) => ({ ...data }))
+      .map(([key, data]) => ({ ...(data as any) }))
       .sort((a, b) => b.count - a.count)
-      .slice(0, 10);
+      .slice(0, 10) as any;
 
     const digest: ErrorDigest = {
       timestamp: now,
